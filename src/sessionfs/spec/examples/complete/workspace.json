@@ -1,5 +1,5 @@
 {
-  "root_path": "/Users/ola/Documents/Repo/myapp",
+  "root_path": "/home/dev/projects/myapp",
   "git": {
     "remote_url": "https://github.com/ola/myapp.git",
     "branch": "feature/signup-validation",

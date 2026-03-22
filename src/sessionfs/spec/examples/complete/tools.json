@@ -1,7 +1,7 @@
 {
   "shell": {
     "default_shell": "bash",
-    "working_directory": "/Users/ola/Documents/Repo/myapp",
+    "working_directory": "/home/dev/projects/myapp",
     "sandbox_policy": "unrestricted",
     "approval_policy": "on-request"
   },

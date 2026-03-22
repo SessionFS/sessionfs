@@ -10,7 +10,7 @@
     "root_path": {
       "type": "string",
       "description": "Absolute path to the workspace root directory at capture time. All relative paths in the session are relative to this.",
-      "examples": ["/Users/ola/Documents/Repo/sessionfs"]
+      "examples": ["/home/dev/projects/myapp"]
     },
     "git": {
       "$ref": "#/$defs/git_context",
