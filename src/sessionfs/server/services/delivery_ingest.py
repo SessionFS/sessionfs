@@ -254,7 +254,7 @@ async def ingest_event(
     )
     if project is None:
         return {"status": "ignored", "reason": "unmapped"}
-    if not await project_plan_has_feature(project, "review_loop", db):
+    if not await project_plan_has_feature(project, "release_tracking", db):
         return {"status": "ignored", "reason": "plan"}
 
     try:

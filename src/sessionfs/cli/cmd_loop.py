@@ -7,6 +7,12 @@ Commands:
                                                and stand up a review_until_clean
                                                queue.
 - sfs loop status [<loop-id>]                — one loop, or every loop.
+- sfs loop stop <loop> <ticket>              — park a child; keep the ticket and
+                                               branch, assign it to you
+- sfs loop resume <loop> <ticket>            — put a stopped child back in its
+                                               prior state
+- sfs loop keep-going <loop> <ticket> [--clear] — acknowledge a no-progress
+                                               warning (or re-enable it)
 - sfs loop ready <ticket> --sha <head>       — is this ticket's work safe to
                                                merge at <head>? Pure read; a
                                                human still does the merge.
@@ -17,6 +23,12 @@ Commands:
 - sfs loop checklist add <title> [--check]   — propose an item by hand
 - sfs loop checklist accept <slug>           — accept a proposed item
 - sfs loop checklist retire <slug>           — retire an item
+- sfs loop checklist reword <slug> [--title] [--check] — reword an active item
+- sfs loop checklist decline <slug>          — "Not useful" on a proposed item
+- sfs loop checklist restore <slug>          — undo "Not useful"
+- sfs loop finding dismiss <ticket> <run> <index> [--reason] — dismiss a finding
+- sfs loop finding undismiss <ticket> <id>   — undo a dismissal
+- sfs loop finding list <ticket>             — list a ticket's dismissals
 - sfs loop run start <ticket> [--step S]    — take the lease and open a worker run
 - sfs loop run finish <run_id> --head-sha S [--step S] — close the run with usage
 - sfs loop review <loop_id> --ticket T … [--step S] — record one review round
@@ -70,6 +82,13 @@ share_app = typer.Typer(
     no_args_is_help=True,
 )
 loop_app.add_typer(share_app)
+
+finding_app = typer.Typer(
+    name="finding",
+    help="Dismiss review findings as not real problems, and undo it.",
+    no_args_is_help=True,
+)
+loop_app.add_typer(finding_app)
 
 
 def _resolve_project() -> tuple[str, str, str]:
@@ -159,26 +178,40 @@ def loop_start(
         ..., "--reviewer-persona", help="Persona that reviews the children."
     ),
     ticket: list[str] = typer.Option(
-        ...,
+        None,
         "--ticket",
-        help="Child brief: 'title' or 'title::description' (repeatable).",
+        help="Child brief: 'title' or 'title::description' (repeatable). "
+        "Give at least one --ticket or --task.",
     ),
     acceptance: list[str] = typer.Option(
         None,
         "--acceptance",
         help="Acceptance criterion applied to every child (repeatable).",
     ),
+    writer: str | None = typer.Option(
+        None, "--writer", help="Implementer persona assigned to every child."
+    ),
+    task: list[str] = typer.Option(
+        None,
+        "--task",
+        help="Existing child ticket id (tk_...) to adopt (repeatable).",
+    ),
     token_budget: int | None = typer.Option(None, "--token-budget", help="Token budget for the loop."),
     cost_budget_usd: float | None = typer.Option(None, "--cost-budget-usd", help="Dollar budget (org owner/admin only)."),
     max_review_rounds: int | None = typer.Option(None, "--max-review-rounds", help="Review-round cap (no default)."),
 ) -> None:
     """Start a review loop: create (or adopt) the parent issue, file one child
-    task per --ticket, and stand up a review_until_clean queue for the reviewer.
+    task per --ticket (or adopt existing ones with --task), and stand up a
+    review_until_clean queue for the reviewer.
     """
     api_url, api_key, project_id = _resolve_project()
 
+    if not [t for t in (ticket or []) if t.strip()] and not [t for t in (task or []) if t.strip()]:
+        err_console.print("[red]Give at least one --ticket or --task.[/red]")
+        raise typer.Exit(1)
+
     tickets: list[dict] = []
-    for spec in ticket:
+    for spec in ticket or []:
         title, _, description = spec.partition("::")
         title = title.strip()
         if not title:
@@ -191,6 +224,11 @@ def loop_start(
                 "acceptance_criteria": [a.strip() for a in (acceptance or []) if a.strip()],
             }
         )
+    for tid in task or []:
+        tid = tid.strip()
+        if not tid:
+            continue
+        tickets.append({"existing_ticket_id": tid})
 
     body: dict = {
         "tickets": tickets,
@@ -200,6 +238,8 @@ def loop_start(
         body["from_ticket_id"] = target.strip()
     else:
         body["title"] = target.strip()
+    if writer and writer.strip():
+        body["implementer_persona"] = writer.strip()
     if token_budget is not None:
         body["token_budget"] = token_budget
     if cost_budget_usd is not None:
@@ -251,6 +291,36 @@ def loop_start(
     )
 
 
+_TRAIL_STEP_LABELS = {
+    "write": "written",
+    "fix": "fixed",
+    "working": "working",
+    "stopped": "stopped",
+}
+
+_REVIEW_OUTCOME_LABELS = {
+    "found_problems": "problems",
+    "found_nothing": "clean",
+    "nothing_new": "no new",
+}
+
+
+def _trail_line(trail: list[dict] | None) -> str | None:
+    """A compact ``written → problems → fixed → clean`` line for one child."""
+    if not trail:
+        return None
+    labels: list[str] = []
+    for step in trail:
+        kind = step.get("kind")
+        if kind == "review":
+            labels.append(
+                _REVIEW_OUTCOME_LABELS.get(step.get("outcome"), "review")
+            )
+        else:
+            labels.append(_TRAIL_STEP_LABELS.get(kind, kind))
+    return " → ".join(labels)
+
+
 def _render_child(child: dict) -> str:
     bits = [f"[bold]{child.get('title')}[/bold]"]
     if child.get("branch"):
@@ -258,6 +328,9 @@ def _render_child(child: dict) -> str:
     bits.append(f"status={child.get('status')} round={child.get('round')}")
     if child.get("harmful_open"):
         bits.append(f"[red]{child['harmful_open']} harmful open[/red]")
+    trail = _trail_line(child.get("trail"))
+    if trail:
+        bits.append(f"[dim]{trail}[/dim]")
     if child.get("ready"):
         bits.append("[green]ready[/green]")
     elif child.get("verdict"):
@@ -400,6 +473,108 @@ def loop_close_item(
             f"[green]✓[/green] {result.get('ticket_id')} settled as "
             f"{result.get('item_status')}"
         )
+
+
+def _loop_child_action(
+    verb: str,
+    loop_id: str,
+    ticket_id: str,
+    *,
+    done_text: str,
+) -> dict:
+    """POST a stop/resume for one loop child and print the result."""
+    api_url, api_key, project_id = _resolve_project()
+
+    async def _post() -> dict | None:
+        status, payload, _ = await _api_request(
+            "POST",
+            f"/api/v1/projects/{project_id}/loops/{_path_segment(loop_id)}"
+            f"/children/{_path_segment(ticket_id)}/{verb}",
+            api_url,
+            api_key,
+        )
+        if status == 404:
+            err_console.print("[red]Loop or child not found.[/red]")
+            raise typer.Exit(1)
+        if status == 409:
+            err_console.print(f"[red]{payload}[/red]")
+            raise typer.Exit(1)
+        if status >= 400:
+            err_console.print(f"[red]API error ({status}): {payload}[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    result = asyncio.run(_post())
+    if isinstance(result, dict):
+        console.print(
+            f"[green]✓[/green] {result.get('ticket_id')} {done_text} "
+            f"({result.get('item_status')})"
+        )
+        message = result.get("message")
+        if message:
+            console.print(f"[dim]{message}[/dim]")
+    return result if isinstance(result, dict) else {}
+
+
+@loop_app.command("stop")
+@handle_errors
+def loop_stop(
+    loop_id: str = typer.Argument(..., help="Loop (parent issue) id (tk_...)."),
+    ticket_id: str = typer.Argument(..., help="Child ticket id (tk_...) to stop."),
+) -> None:
+    """Stop a loop child: park it, keep the ticket and branch, assign it to you."""
+    _loop_child_action("stop", loop_id, ticket_id, done_text="stopped")
+
+
+@loop_app.command("resume")
+@handle_errors
+def loop_resume(
+    loop_id: str = typer.Argument(..., help="Loop (parent issue) id (tk_...)."),
+    ticket_id: str = typer.Argument(..., help="Child ticket id (tk_...) to resume."),
+) -> None:
+    """Resume a stopped loop child, putting it back in its prior state."""
+    _loop_child_action("resume", loop_id, ticket_id, done_text="resumed")
+
+
+@loop_app.command("keep-going")
+@handle_errors
+def loop_keep_going(
+    loop_id: str = typer.Argument(..., help="Loop (parent issue) id (tk_...)."),
+    ticket_id: str = typer.Argument(..., help="Child ticket id (tk_...) to acknowledge."),
+    clear: bool = typer.Option(
+        False, "--clear", help="Clear the acknowledgement so the warning can return."
+    ),
+) -> None:
+    """Acknowledge a child's no-progress warning (or clear it with --clear)."""
+    api_url, api_key, project_id = _resolve_project()
+    method = "DELETE" if clear else "POST"
+
+    async def _send() -> dict | None:
+        status, payload, _ = await _api_request(
+            method,
+            f"/api/v1/projects/{project_id}/loops/{_path_segment(loop_id)}"
+            f"/children/{_path_segment(ticket_id)}/keep-going",
+            api_url,
+            api_key,
+        )
+        if status == 404:
+            err_console.print("[red]Loop or child not found.[/red]")
+            raise typer.Exit(1)
+        if status >= 400:
+            err_console.print(f"[red]{format_api_error(payload, status)}[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    result = asyncio.run(_send())
+    if isinstance(result, dict):
+        if clear:
+            console.print(
+                f"[green]✓[/green] {result.get('ticket_id')} no-progress warning re-enabled"
+            )
+        else:
+            console.print(
+                f"[green]✓[/green] {result.get('ticket_id')} keep going — warning acknowledged"
+            )
 
 
 # ── Worker runs and review rounds (Review Loop D3) ──
@@ -594,6 +769,126 @@ def loop_review(
         console.print("[yellow]This loop item now needs a person.[/yellow]")
 
 
+# ── Finding dismissals (Review Loop A2) ──
+
+
+def _finding_api_error(status: int, body: object) -> None:
+    err_console.print(
+        f"[red]API error ({status}): {format_api_error(body, status)}[/red]"
+    )
+    raise typer.Exit(1)
+
+
+@finding_app.command("dismiss")
+@handle_errors
+def finding_dismiss(
+    ticket_id: str = typer.Argument(..., help="Ticket id (tk_...)."),
+    run_id: str = typer.Argument(..., help="Reviewer run id (ar_...)."),
+    finding_index: int = typer.Argument(..., min=0, help="Finding index in the run's findings list."),
+    reason: str = typer.Option(
+        None, "--reason", help="Why it is not a real problem (optional)."
+    ),
+) -> None:
+    """Dismiss one review finding as not a real problem (idempotent)."""
+    api_url, api_key, project_id = _resolve_project()
+    body: dict = {"run_id": run_id.strip(), "finding_index": finding_index}
+    if reason and reason.strip():
+        body["reason"] = reason.strip()
+
+    async def _post() -> dict:
+        st, payload, _ = await _api_request(
+            "POST",
+            f"/api/v1/projects/{project_id}/tickets/{_path_segment(ticket_id)}"
+            f"/finding-dismissals",
+            api_url,
+            api_key,
+            json_data=body,
+        )
+        if st >= 400:
+            _finding_api_error(st, payload)
+        if not isinstance(payload, dict):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    result = asyncio.run(_post())
+    console.print(
+        f"[green]✓[/green] dismissed finding [bold]{result.get('finding_index')}[/bold] "
+        f"of run [bold]{result.get('run_id')}[/bold] "
+        f"([bold]{result.get('id')}[/bold])"
+    )
+
+
+@finding_app.command("undismiss")
+@handle_errors
+def finding_undismiss(
+    ticket_id: str = typer.Argument(..., help="Ticket id (tk_...)."),
+    dismissal_id: str = typer.Argument(..., help="Dismissal id (lfd_...)."),
+) -> None:
+    """Undo a finding dismissal (the dismisser, or a project admin)."""
+    api_url, api_key, project_id = _resolve_project()
+
+    async def _delete() -> dict:
+        st, payload, _ = await _api_request(
+            "DELETE",
+            f"/api/v1/projects/{project_id}/tickets/{_path_segment(ticket_id)}"
+            f"/finding-dismissals/{_path_segment(dismissal_id)}",
+            api_url,
+            api_key,
+        )
+        if st >= 400:
+            _finding_api_error(st, payload)
+        if not isinstance(payload, dict):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    asyncio.run(_delete())
+    console.print("[green]✓[/green] finding no longer dismissed.")
+
+
+@finding_app.command("list")
+@handle_errors
+def finding_list(
+    ticket_id: str = typer.Argument(..., help="Ticket id (tk_...)."),
+) -> None:
+    """List the findings dismissed on one ticket."""
+    api_url, api_key, project_id = _resolve_project()
+
+    async def _fetch() -> list:
+        st, payload, _ = await _api_request(
+            "GET",
+            f"/api/v1/projects/{project_id}/tickets/{_path_segment(ticket_id)}"
+            f"/finding-dismissals",
+            api_url,
+            api_key,
+        )
+        if st >= 400:
+            _finding_api_error(st, payload)
+        if not isinstance(payload, list):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    rows = asyncio.run(_fetch())
+    if not rows:
+        console.print("[dim]No dismissed findings.[/dim]")
+        return
+    table = Table(title=f"Finding dismissals — {ticket_id}")
+    table.add_column("index")
+    table.add_column("run_id")
+    table.add_column("finding")
+    table.add_column("reason", style="dim")
+    for row in rows:
+        table.add_row(
+            str(row.get("finding_index", "")),
+            row.get("run_id", ""),
+            row.get("finding_title", ""),
+            row.get("reason") or "—",
+        )
+    console.print(table)
+
+
 # ── Checklist (Review Loop E1) ──
 
 
@@ -660,7 +955,7 @@ def _patch_status(
     async def _patch() -> None:
         st, body, _ = await _api_request(
             "PATCH",
-            f"/api/v1/projects/{project_id}/loop-checklist/{item_id}",
+            f"/api/v1/projects/{project_id}/loop-checklist/{_path_segment(item_id)}",
             api_url,
             api_key,
             json_data={"status": status},
@@ -800,6 +1095,106 @@ def checklist_retire(
     api_url, api_key, project_id = _resolve_project()
     item = _find_item_by_slug(api_url, api_key, project_id, slug)
     _patch_status(api_url, api_key, project_id, item, "retired")
+
+
+@checklist_app.command("reword")
+@handle_errors
+def checklist_reword(
+    slug: str = typer.Argument(..., help="Slug of the active item to reword."),
+    title: str = typer.Option(None, "--title", help="New title."),
+    check: str = typer.Option(None, "--check", help="New check text."),
+) -> None:
+    """Reword an active checklist item (writes a revision, bumps version)."""
+    if not title and check is None:
+        err_console.print("[red]Pass --title and/or --check.[/red]")
+        raise typer.Exit(1)
+    api_url, api_key, project_id = _resolve_project()
+    item = _find_item_by_slug(api_url, api_key, project_id, slug)
+    item_id = item.get("id")
+    body: dict = {}
+    if title is not None:
+        body["title"] = title.strip()
+    if check is not None:
+        body["check_text"] = check.strip()
+
+    async def _patch() -> dict:
+        st, payload, _ = await _api_request(
+            "PATCH",
+            f"/api/v1/projects/{project_id}/loop-checklist/{_path_segment(item_id)}",
+            api_url,
+            api_key,
+            json_data=body,
+        )
+        if st >= 400:
+            _checklist_api_error(st, payload)
+        if not isinstance(payload, dict):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    result = asyncio.run(_patch())
+    console.print(
+        f"[green]Reworded[/green] checklist item [bold]{slug}[/bold] "
+        f"→ v{result.get('version')}."
+    )
+
+
+@checklist_app.command("decline")
+@handle_errors
+def checklist_decline(
+    slug: str = typer.Argument(..., help="Slug of the proposed item to decline."),
+) -> None:
+    """Mark a proposed suggestion "Not useful" (→ retired)."""
+    api_url, api_key, project_id = _resolve_project()
+    item = _find_item_by_slug(api_url, api_key, project_id, slug)
+    item_id = item.get("id")
+
+    async def _post() -> dict:
+        st, payload, _ = await _api_request(
+            "POST",
+            f"/api/v1/projects/{project_id}/loop-checklist/{_path_segment(item_id)}/decline",
+            api_url,
+            api_key,
+        )
+        if st >= 400:
+            _checklist_api_error(st, payload)
+        if not isinstance(payload, dict):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    asyncio.run(_post())
+    console.print(f"[green]Declined[/green] checklist item [bold]{slug}[/bold].")
+
+
+@checklist_app.command("restore")
+@handle_errors
+def checklist_restore(
+    slug: str = typer.Argument(..., help="Slug of the declined item to restore."),
+) -> None:
+    """Undo "Not useful": a declined item returns to proposed."""
+    api_url, api_key, project_id = _resolve_project()
+    item = _find_item_by_slug(api_url, api_key, project_id, slug)
+    item_id = item.get("id")
+
+    async def _post() -> dict:
+        st, payload, _ = await _api_request(
+            "POST",
+            f"/api/v1/projects/{project_id}/loop-checklist/{_path_segment(item_id)}/restore",
+            api_url,
+            api_key,
+        )
+        if st >= 400:
+            _checklist_api_error(st, payload)
+        if not isinstance(payload, dict):
+            err_console.print("[red]Unexpected API response.[/red]")
+            raise typer.Exit(1)
+        return payload
+
+    asyncio.run(_post())
+    console.print(f"[green]Restored[/green] checklist item [bold]{slug}[/bold].")
+
+
 @loop_app.command("report")
 @handle_errors
 def loop_report_cmd(

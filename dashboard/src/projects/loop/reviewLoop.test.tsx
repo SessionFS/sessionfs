@@ -1,11 +1,11 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ReviewLoopTab from './ReviewLoopTab';
 import { TrustSeal } from './TrustSeal';
-import { BudgetBar, CostTrend } from './Panels';
-import { checklist, insights, loops, story } from './fixtures';
+import { ActiveLoops, BudgetBar, CostTrend, Learning, NeedsYou } from './Panels';
+import { checklist, insights, loops, releaseList, shipReport, story } from './fixtures';
 import { axe } from '../../test/axe';
 import { createReviewLoopApi } from '../../api/reviewLoop';
 
@@ -20,9 +20,21 @@ const { hooks } = vi.hoisted(() => ({
     useCloseLoopItem: vi.fn(),
     useSeedChecklist: vi.fn(),
     usePatchChecklistItem: vi.fn(),
+    useReleases: vi.fn(),
+    useShipReport: vi.fn(),
+    useStopLoopItem: vi.fn(),
+    useKeepGoing: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false, error: null })),
+    useProjectSpend: vi.fn(),
+    useDeclineChecklistItem: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({}), isPending: false, error: null })),
+    useDismissFinding: vi.fn(() => ({ dismiss: { mutateAsync: vi.fn().mockResolvedValue({ id: 'fd_1' }), isPending: false }, undo: { mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false } })),
+    useResumeLoopItem: vi.fn(),
   },
 }));
 vi.mock('../../hooks/useReviewLoop', () => hooks);
+vi.mock('../../hooks/useTickets', () => ({
+  useTicketReviewState: () => ({ data: { ticket_id: 't', review_state: null }, isLoading: false, error: null }),
+}));
+
 
 const ok = (data: unknown) => ({ data, isLoading: false, error: null });
 const idle = () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null });
@@ -39,16 +51,37 @@ function setup(opts: { usd?: boolean; empty?: boolean } = {}) {
   hooks.useCloseLoopItem.mockReturnValue(idle());
   hooks.useSeedChecklist.mockReturnValue(idle());
   hooks.usePatchChecklistItem.mockReturnValue(idle());
+  hooks.useReleases.mockReturnValue(ok(releaseList()));
+  hooks.useProjectSpend.mockReturnValue(
+    ok({ totals: { runs: 9, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, ...(usd ? { cost_usd: 4.18 } : {}) }, groups: [] }),
+  );
+  hooks.useStopLoopItem.mockReturnValue(idle());
+  hooks.useResumeLoopItem.mockReturnValue(idle());
+  hooks.useShipReport.mockReturnValue(ok(shipReport(usd)));
   hooks.useTicketSpend.mockReturnValue(
     ok({ totals: { runs: 3, input_tokens: 100_000, output_tokens: 20_000, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, ...(usd ? { cost_usd: 1.4 } : {}) }, per_persona: [], per_model: [], review_rounds: 3 }),
   );
 }
 
-function renderTab(storyId: string | null = null, onOpenStory = vi.fn()) {
+function renderTab(storyId: string | null = null, onOpenStory = vi.fn(), view: string | null = null) {
+  const utils = render(
+    <MemoryRouter>
+      <main>
+        <ReviewLoopTab projectId="proj_1" storyId={storyId} onOpenStory={onOpenStory} view={view} />
+      </main>
+    </MemoryRouter>,
+  );
+  // The older panels sit behind More detail on Insights.
+  const more = screen.queryByRole('button', { name: 'More detail' });
+  if (more) fireEvent.click(more);
+  return utils;
+}
+
+function renderNeeds(l = loops()) {
   return render(
     <MemoryRouter>
       <main>
-        <ReviewLoopTab projectId="proj_1" storyId={storyId} onOpenStory={onOpenStory} />
+        <NeedsYou projectId="proj_1" loops={l} canEdit />
       </main>
     </MemoryRouter>,
   );
@@ -59,7 +92,7 @@ beforeEach(() => vi.clearAllMocks());
 describe('Mission Control', () => {
   it('lists what needs you with one action each', () => {
     setup();
-    renderTab();
+    renderNeeds();
     const region = screen.getByRole('region', { name: /Needs you/ });
     expect(within(region).getByRole('link', { name: /Review and merge/ })).toHaveAttribute(
       'href',
@@ -75,13 +108,13 @@ describe('Mission Control', () => {
     l[0].children = l[0].children.map((c) => ({ ...c, ready: false, needs_human: null }));
     hooks.useLoops.mockReturnValue(ok(l));
     hooks.useChecklist.mockReturnValue(ok(checklist().map((i) => ({ ...i, status: 'active' as const }))));
-    renderTab();
+    renderNeeds(l);
     expect(screen.queryByText('Needs you')).not.toBeInTheDocument();
   });
 
   it('shows only harmful catches, counted from data, with run and fix links', () => {
     setup();
-    renderTab();
+    renderTab(null, vi.fn(), 'insights');
     const caught = screen.getByRole('region', { name: 'What the loop caught' });
     expect(within(caught).getByText('2 harmful findings')).toBeInTheDocument();
     expect(within(caught).getByText(/1 data exposed, 1 money spent/)).toBeInTheDocument();
@@ -100,7 +133,7 @@ describe('Mission Control', () => {
     ins.caught = [ins.caught[0], { ...ins.caught[0] }];
     hooks.useLoopInsights.mockReturnValue(ok(ins));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    renderTab();
+    renderTab(null, vi.fn(), 'insights');
     expect(screen.getAllByText('Org key readable by members')).toHaveLength(2);
     expect(err.mock.calls.flat().join(' ')).not.toMatch(/same key/);
     err.mockRestore();
@@ -108,39 +141,61 @@ describe('Mission Control', () => {
 
   it('uses the danger colour only for harm', () => {
     setup();
-    const { container } = renderTab();
+    const { container, unmount } = renderTab(null, vi.fn(), 'insights');
     const loud = [...container.querySelectorAll('.text-danger')].map((e) => e.textContent);
-    // Headline count and the harmful-open line of the one card that has some.
-    expect(loud).toEqual(['2 harmful findings', '2 harmful findings open']);
-    const rings = [...container.querySelectorAll('circle[data-harmful]')];
+    // The page headline's catches this week, the Insights headline count and
+    // the ship report's harmful count.
+    // The Insights number of real problems stopped joins them.
+    expect(loud).toEqual(['3 real problems', '3', '2 harmful findings', '19']);
+    unmount();
+    const active = render(
+      <MemoryRouter>
+        <ActiveLoops projectId="proj_1" loops={loops()} />
+      </MemoryRouter>,
+    );
+    // The harmful-open line of the one card that has some.
+    expect([...active.container.querySelectorAll('.text-danger')].map((e) => e.textContent)).toEqual(['2 harmful findings open']);
+    const rings = [...active.container.querySelectorAll('circle[data-harmful]')];
     expect(rings.filter((r) => r.getAttribute('data-harmful') === 'true')).toHaveLength(4); // rounds 3 and 1, then 4 and 2
   });
 
   it('shows dollars only when cost_usd is present', () => {
     setup({ usd: true });
-    const { unmount } = renderTab();
+    const { unmount } = renderTab(null, vi.fn(), 'insights');
     expect(screen.getAllByText('$0.38', { exact: false }).length).toBeGreaterThan(0);
     unmount();
 
     setup({ usd: false });
-    const { container } = renderTab();
+    const { container } = render(
+      <MemoryRouter>
+        <main>
+          <ReviewLoopTab projectId="proj_1" storyId={null} onOpenStory={vi.fn()} view="insights" />
+          <ActiveLoops projectId="proj_1" loops={loops(false)} />
+        </main>
+      </MemoryRouter>,
+    );
     expect(container.textContent).not.toMatch(/\$\d/);
-    expect(screen.getByText(/250k tokens/)).toBeInTheDocument();
-    expect(screen.getByText(/240k tokens of 400k tokens/)).toBeInTheDocument();
+    // The cost card shows the change since the first month, never a token count.
+    expect(screen.getByTestId('insights-cost').textContent).not.toMatch(/token/);
+    expect(screen.getAllByText(/240k tokens of 400k tokens/).length).toBeGreaterThan(0);
   });
 
   it('marks when each class joined the checklist, with counts before and since', () => {
     setup();
-    renderTab();
+    render(<Learning classes={insights().learning} />);
     const learning = screen.getByRole('region', { name: 'Your loop is learning' });
     expect(within(learning).getByText('Access rechecked after a slow step')).toBeInTheDocument();
     expect(within(learning).getByText(/6 times found before the checklist, 1 since/)).toBeInTheDocument();
-    expect(within(learning).getByTestId('join-marker')).toBeInTheDocument();
+    expect(within(learning).getAllByTestId('join-marker').length).toBeGreaterThan(0);
   });
 
   it('draws one ring per round with an accessible description', () => {
     setup();
-    renderTab();
+    render(
+      <MemoryRouter>
+        <ActiveLoops projectId="proj_1" loops={loops()} />
+      </MemoryRouter>,
+    );
     expect(
       screen.getByRole('img', { name: 'Review rounds, round 1: 3 harmful findings, round 2: 1 harmful finding, round 3: 0 harmful findings' }),
     ).toBeInTheDocument();
@@ -148,7 +203,11 @@ describe('Mission Control', () => {
 
   it('has a budget progress bar with a text value', () => {
     setup();
-    renderTab();
+    render(
+      <MemoryRouter>
+        <ActiveLoops projectId="proj_1" loops={loops()} />
+      </MemoryRouter>,
+    );
     const bars = screen.getAllByRole('progressbar', { name: 'Budget used' });
     expect(bars[0]).toHaveAttribute('aria-valuenow', '60');
     expect(bars[1]).toHaveAttribute('aria-valuenow', '100');
@@ -159,22 +218,17 @@ describe('Mission Control', () => {
     setup({ empty: true });
     renderTab();
     const empty = screen.getByTestId('loop-empty');
-    expect(within(empty).getByText(/sfs loop start/)).toBeInTheDocument();
-    expect(within(empty).getByText(/coming soon/)).toBeInTheDocument();
-    expect(within(empty).getByRole('link', { name: /Read how it works/ })).toHaveAttribute(
-      'href',
-      expect.stringContaining('sessionfs.dev'),
-    );
+    expect(within(empty).getByText(/Start one on a ticket/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'How it works' })).toBeInTheDocument();
     expect(screen.queryByText('Needs you')).not.toBeInTheDocument();
   });
 
   it('shows a quiet message per section when only some data exists', () => {
     setup();
     hooks.useLoopInsights.mockReturnValue(ok({ caught: [], cost_per_accepted_change: [], learning: [] }));
-    renderTab();
+    renderTab(null, vi.fn(), 'insights');
     expect(screen.getByText(/No harmful findings recorded in this period/)).toBeInTheDocument();
     expect(screen.getByText(/Appears once a change has been reviewed clean/)).toBeInTheDocument();
-    expect(screen.getByText(/Recurring kinds of finding become checklist items/)).toBeInTheDocument();
   });
 
   it('shows an error when the loops fail to load', () => {
@@ -246,71 +300,6 @@ describe('Cost and budget units', () => {
     render(<BudgetBar child={{ ...c, budget: {}, cost_usd: undefined }} />);
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.getByText(/240k tokens spent/)).toBeInTheDocument();
-  });
-});
-
-describe('Story', () => {
-  it('renders the timeline in order with the seal at the merge point', async () => {
-    setup();
-    const onOpenStory = vi.fn();
-    renderTab('tk_child1', onOpenStory);
-    const list = screen.getByRole('list', { name: 'Story of this change' });
-    const kinds = within(list).getAllByRole('listitem').map((li) => li.textContent ?? '');
-    expect(kinds[0]).toMatch(/Brief/);
-    expect(kinds[kinds.length - 1]).toMatch(/Merged/);
-    const merge = within(list).getByText('Merged', { selector: 'p' }).closest('li') as HTMLElement;
-    expect(within(merge).getByRole('button', { name: /codex-reviewer/ })).toBeInTheDocument();
-    expect(within(list).getAllByRole('link', { name: 'Run record' })).toHaveLength(2);
-    expect(screen.getByText(/3 review rounds/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'All loops' }));
-    expect(onOpenStory).toHaveBeenCalledWith(null);
-  });
-
-  it('is loud only for the harmful finding', () => {
-    setup();
-    const { container } = renderTab('tk_child1');
-    expect(container.querySelectorAll('[data-harm="true"]')).toHaveLength(1);
-  });
-
-  it('renders an event with no timestamp as "Time not recorded" and sorts it first', () => {
-    setup();
-    const s = story();
-    s.events = [
-      { kind: 'brief', at: '2026-10-28T08:00:00Z', title: 'Brief' },
-      { kind: 'merge', at: null, title: 'Merged' },
-    ];
-    hooks.useStory.mockReturnValue(ok(s));
-    renderTab('tk_child1');
-    const items = within(screen.getByRole('list', { name: 'Story of this change' })).getAllByRole('listitem');
-    expect(items[0]).toHaveTextContent('Time not recorded');
-  });
-
-  it('only links http(s) urls', () => {
-    setup();
-    const s = story();
-    s.events = [{ kind: 'pr', at: '2026-10-29T10:30:00Z', title: 'PR', url: 'javascript:alert(1)' }];
-    hooks.useStory.mockReturnValue(ok(s));
-    renderTab('tk_child1');
-    expect(screen.queryByRole('link', { name: /Open/ })).not.toBeInTheDocument();
-  });
-
-  it('shows the not-ready reasons at the merge point before a merge', () => {
-    setup();
-    const s = story();
-    s.events = s.events.filter((e) => e.kind !== 'merge');
-    hooks.useStory.mockReturnValue(ok(s));
-    const l = loops();
-    l[0].children[0] = { ...l[0].children[0], ready: false, verdict: null, not_ready_reasons: ['No trusted verdict on this commit'] };
-    hooks.useLoops.mockReturnValue(ok(l));
-    renderTab('tk_child1');
-    expect(screen.getByText('Merge point')).toBeInTheDocument();
-    expect(screen.getByText('No trusted verdict on this commit')).toBeInTheDocument();
-  });
-
-  it('has no axe violations', async () => {
-    setup();
-    const { container } = renderTab('tk_child1');
-    expect(await axe(container)).toHaveNoViolations();
   });
 });
 

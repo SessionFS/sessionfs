@@ -282,6 +282,7 @@ KIND_CODES: dict[str, tuple[str, str]] = {
     "reminder": ("rm", "reminders"),
     "loop_ready": ("lr", "loop_needs_you"),
     "loop_needs_human": ("lh", "loop_needs_you"),
+    "loop_no_progress": ("ln", "loop_needs_you"),
     "loop_checklist": ("lc", "loop_needs_you"),
     "loop_harmful_findings": ("hf", "harmful_findings"),
     "meeting_action": ("ma", "conversation_actions"),
@@ -717,6 +718,7 @@ async def provide_loop_needs_you(ctx: _Ctx) -> tuple[list[Item], int, bool]:
     was hit the section is marked ``truncated`` rather than inventing a count.
     """
     from sessionfs.server.services.loop_needs_you import (
+        _NO_PROGRESS_TITLE,
         _READY_REASON,
         _READY_TITLE,
         _needs_human_title,
@@ -883,6 +885,9 @@ async def provide_loop_needs_you(ctx: _Ctx) -> tuple[list[Item], int, bool]:
         can_act = pid in editable_ids
         for child in loop["children"]:
             cid = child["ticket_id"]
+            # A stopped child is parked by a person, not waiting on anyone.
+            if child.get("item_status") == "stopped":
+                continue
             ticket = child_by_id.get(cid)
             if ticket is None:
                 continue
@@ -933,6 +938,31 @@ async def provide_loop_needs_you(ctx: _Ctx) -> tuple[list[Item], int, bool]:
                         )
                     )
                     tiebreak += 1
+            if child.get("no_progress"):
+                no_progress = child["no_progress"]
+                writer = no_progress.get("writer") or "The agent"
+                reason = (
+                    f"{writer} has spent {no_progress['tokens_since_change']:,} "
+                    "tokens without a new change."
+                )
+                items.append(
+                    make_item(
+                        tiebreak=tiebreak,
+                        cid=cid,
+                        kind="loop_no_progress",
+                        headline=_NO_PROGRESS_TITLE,
+                        reason=reason,
+                        pid=pid,
+                        project_name=project_name,
+                        loop_title=loop_title,
+                        loop=loop,
+                        child_title=child_title,
+                        basis=basis,
+                        persona_name=persona_name,
+                        can_act=can_act,
+                    )
+                )
+                tiebreak += 1
 
     return items, len(items), capped
 

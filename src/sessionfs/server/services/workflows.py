@@ -276,12 +276,13 @@ async def start_workflow(
     }
     parent, children, queue = await create_loop_records(
         db,
-        project_id=project.id,
+        project=project,
         auth=auth,
         from_ticket_id=from_ticket_id,
         title=title,
         description=description,
         reviewer_persona=reviewer_persona or "reviewer",
+        implementer_persona=None,
         loop_extra={**loop_extra, "workflow": pin},
         build_children=_children,
     )
@@ -991,6 +992,10 @@ async def compute_plan(
             c for c in own + subjects
             if c.item is not None and c.item.item_status == "needs_human"
         ]
+        stopped = [
+            c for c in own + subjects
+            if c.item is not None and c.item.item_status == "stopped"
+        ]
         done = deps_done and work_done and gate_passed
         reason: str | None = None
         ready_children: list[_Child] = []
@@ -1003,6 +1008,9 @@ async def compute_plan(
         elif parked:
             state = "needs_human"
             reason = f"{parked[0].ticket.id} is parked for a human"
+        elif stopped:
+            state = "needs_human"
+            reason = "A loop child is stopped"
         elif work_done:
             state = "blocked"
             reason = f"gate {step.gate} not passed: {gate_reason or 'pending'}"

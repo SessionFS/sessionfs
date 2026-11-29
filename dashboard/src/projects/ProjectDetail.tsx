@@ -218,13 +218,13 @@ export default function ProjectDetail() {
     });
   }, [setSearchParams]);
 
-  // After a workflow starts, land on the Loop Board where its step lanes live.
+  // After a workflow starts, land on Review Loop → Insights, where the Loop Board and its step lanes live.
   const openLoopBoard = useCallback(() => {
     setSearchParams((prev) => {
       const params = new URLSearchParams(prev);
       params.set('tab', 'work');
       params.set('sub', 'loop');
-      params.set('view', 'board');
+      params.set('view', 'insights');
       params.delete('story');
       return params;
     });
@@ -298,10 +298,10 @@ export default function ProjectDetail() {
     });
   }, [setSearchParams]);
 
-  const setLoopView = useCallback((view: 'home' | 'board' | 'ship') => {
+  const setLoopView = useCallback((view: 'work' | 'insights') => {
     setSearchParams((prev) => {
       const params = new URLSearchParams(prev);
-      if (view === 'board' || view === 'ship') params.set('view', view);
+      if (view === 'insights') params.set('view', view);
       else params.delete('view');
       return params;
     });
@@ -601,7 +601,7 @@ export default function ProjectDetail() {
       )}
       {section === 'work' && sub === 'loop' && (
         <Panel padded sub={sub}>
-          <ReviewLoopTab projectId={project.id} storyId={searchParams.get('story')} onOpenStory={openStory} canEdit={canEdit} view={searchParams.get('view')} onChangeView={setLoopView} workflowTier={project.effective_tier || displayTier(me)} onWorkflowStarted={openLoopBoard} />
+          <ReviewLoopTab projectId={project.id} project={project} storyId={searchParams.get('story')} onOpenStory={openStory} canEdit={canEdit} view={searchParams.get('view')} onChangeView={setLoopView} workflowTier={project.effective_tier || displayTier(me)} onWorkflowStarted={openLoopBoard} />
         </Panel>
       )}
       {section === 'work' && sub === 'agent-runs' && (

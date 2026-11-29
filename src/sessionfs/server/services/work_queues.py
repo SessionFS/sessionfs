@@ -84,6 +84,9 @@ _FAILED_STATUS = "failed"
 # Review Loop D2 — a budget/round-cap hit parks the item for a human; it is
 # resumable (raising the limit flips it back to claimable on the next wake).
 _NEEDS_HUMAN_STATUS = "needs_human"
+# Review Loop A1 — a human stopped the child; never claimable, resumable via
+# the stop/resume route. Counted as open so a stopped queue is not "empty".
+_STOPPED_STATUS = "stopped"
 
 # Review Loop B2 — reviewed_commit is a FULL commit id (40- or 64-char
 # lowercase hex, i.e. SHA-1 or SHA-256). Readiness compares the verdict's
@@ -306,7 +309,7 @@ async def _settle_cancelled_items(
             .where(
                 WorkQueueItem.work_queue_id == queue.id,
                 WorkQueueItem.item_status.in_(
-                    ("pending", _WAITING_STATUS, _NEEDS_HUMAN_STATUS)
+                    ("pending", _WAITING_STATUS, _NEEDS_HUMAN_STATUS, _STOPPED_STATUS)
                 ),
                 WorkQueueItem.open_directive_id.is_(None),
                 WorkQueueItem.open_directive_run_id.is_(None),
@@ -325,7 +328,7 @@ async def _settle_cancelled_items(
             .where(
                 WorkQueueItem.id == item.id,
                 WorkQueueItem.item_status.in_(
-                    ("pending", _WAITING_STATUS, _NEEDS_HUMAN_STATUS)
+                    ("pending", _WAITING_STATUS, _NEEDS_HUMAN_STATUS, _STOPPED_STATUS)
                 ),
             )
             .values(
@@ -1487,6 +1490,7 @@ async def run_work_queue_step(
                                 "active",
                                 _WAITING_STATUS,
                                 _NEEDS_HUMAN_STATUS,
+                                _STOPPED_STATUS,
                             )
                         ),
                     )
@@ -1533,6 +1537,7 @@ async def run_work_queue_step(
                             "active",
                             _WAITING_STATUS,
                             _NEEDS_HUMAN_STATUS,
+                            _STOPPED_STATUS,
                         )
                     ),
                 )

@@ -285,7 +285,7 @@ async def test_personal_project_uses_owner_plan(
     )
     assert resp.status_code == 403
     assert _error(resp.json()).get("current_tier") == "pro"
-    assert _error(resp.json()).get("feature") == "review_loop"
+    assert _error(resp.json()).get("feature") == "release_tracking"
 
     free_owner, free_key = await _user(db_session, tier="free")
     free_project = await _project(db_session, free_owner)

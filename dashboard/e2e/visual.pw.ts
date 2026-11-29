@@ -1739,6 +1739,25 @@ const MEETING_SCENARIOS: Scenario[] = [
 
 // Review Loop: Mission Control with data, empty, and one ticket's Story.
 const LOOP_PATH = `/projects/${PROJECT_ID}?tab=work&sub=loop`;
+// First visit: no loops yet, nobody trusted, no runner checked in.
+async function mockFirstVisit(page: Page) {
+  await page.route(
+    (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loops`,
+    (route) => route.fulfill(fulfillJson(200, [])),
+  );
+  await page.route(
+    (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loop-insights`,
+    (route) => route.fulfill(fulfillJson(200, { caught: [], cost_per_accepted_change: [], learning: [] })),
+  );
+  await page.route(
+    (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/trusted-reviewer-names`,
+    (route) => route.fulfill(fulfillJson(200, [])),
+  );
+  await page.route(
+    (u) => u.pathname === '/api/v1/me/review-runners',
+    (route) => route.fulfill(fulfillJson(200, { runners: [] })),
+  );
+}
 const LOOP_SCENARIOS: Scenario[] = [
   { name: 'loop-mission-control', path: LOOP_PATH },
   { name: 'loop-board', path: `${LOOP_PATH}&view=board` },
@@ -1757,7 +1776,118 @@ const LOOP_SCENARIOS: Scenario[] = [
       );
     },
   },
+  { name: 'loop-insights', path: `${LOOP_PATH}&view=insights` },
+  {
+    name: 'loop-insights-added',
+    path: `${LOOP_PATH}&view=insights`,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Add to checklist' }).click();
+      await page.getByText(/It applies from the next run/).waitFor();
+    },
+  },
+  {
+    name: 'loop-insights-reword',
+    path: `${LOOP_PATH}&view=insights`,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /^Reword/ }).click();
+      await page.getByRole('button', { name: 'Save' }).waitFor();
+    },
+  },
+  {
+    name: 'loop-insights-no-dollars',
+    path: `${LOOP_PATH}&view=insights`,
+    mock: async (page) => {
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loop-insights`,
+        (route) => route.fulfill(fulfillJson(200, loop.insights(false))),
+      );
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/spend`,
+        (route) => route.fulfill(fulfillJson(200, { totals: { runs: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0 }, groups: [] })),
+      );
+    },
+  },
+  {
+    name: 'loop-start-dialog-recommended',
+    path: LOOP_PATH,
+    mock: async (page) => {
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loop-insights`,
+        (route) => route.fulfill(fulfillJson(200, { ...loop.insights(), budget_recommendation: { finished_count: 11, rounds_p25: 2, rounds_p75: 3, tokens_p50: 300000, tokens_p80: 380000, cost_usd_mean: 0.38, cost_usd_p80: 0.6 } })),
+      );
+    },
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Start a loop on a ticket' }).click();
+      await page.getByText('Recommended: enough for 3 rounds').waitFor();
+    },
+  },
+  {
+    name: 'loop-first-visit',
+    path: LOOP_PATH,
+    mock: mockFirstVisit,
+  },
+  {
+    name: 'loop-first-visit-waiting',
+    path: LOOP_PATH,
+    mock: mockFirstVisit,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Show me the command' }).click();
+      await page.getByText('Waiting for your runner to check in…').waitFor();
+    },
+  },
+  {
+    name: 'loop-how-it-works',
+    path: LOOP_PATH,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'How it works' }).click();
+      await page.getByRole('dialog', { name: 'How it works' }).waitFor();
+    },
+  },
+  {
+    name: 'loop-start-dialog',
+    path: LOOP_PATH,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Start a loop on a ticket' }).click();
+      const dlg = page.getByRole('dialog', { name: 'Start a Review Loop' });
+      await dlg.waitFor();
+      await dlg.getByRole('button', { name: /Ticket/ }).click();
+      await page.getByRole('option', { name: /Rotate the staging signing key/ }).click();
+    },
+  },
+  {
+    name: 'loop-start-dialog-tokens',
+    path: LOOP_PATH,
+    mock: async (page) => {
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/spend`,
+        (route) => route.fulfill(fulfillJson(200, { totals: { runs: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0 }, groups: [] })),
+      );
+    },
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Start a loop on a ticket' }).click();
+      await page.getByRole('dialog', { name: 'Start a Review Loop' }).waitFor();
+      await page.getByRole('button', { name: 'Start the loop' }).click();
+      await page.getByText('Choose a ticket.').waitFor();
+    },
+  },
   { name: 'loop-story', path: `${LOOP_PATH}&story=tk_child1` },
+  {
+    name: 'loop-story-dismiss',
+    path: `${LOOP_PATH}&story=tk_child1`,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /Show these/ }).click();
+      await page.getByRole('button', { name: 'Not a real problem' }).click();
+      await page.getByRole('button', { name: 'Mark as not a real problem' }).waitFor();
+    },
+  },
+  {
+    name: 'loop-story-open',
+    path: `${LOOP_PATH}&story=tk_child1`,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /Show these/ }).click();
+      await page.getByRole('button', { name: /Hide these/ }).waitFor();
+    },
+  },
   { name: 'loop-share-dialog', path: `${LOOP_PATH}&story=tk_child1`, prepare: async (page) => {
       await page.getByRole('button', { name: 'Share', exact: true }).click();
       await page.getByRole('dialog', { name: 'Share' }).waitFor();
@@ -1778,19 +1908,68 @@ const LOOP_SCENARIOS: Scenario[] = [
   { name: 'loop-share-public-report', path: '/share/loop/ship-token' },
   { name: 'loop-share-public-unavailable', path: '/share/loop/gone-token' },
   {
-    name: 'loop-raise-limit',
+    name: 'loop-raise-result',
     path: LOOP_PATH,
     prepare: async (page) => {
-      await page.getByRole('button', { name: /Raise limit/ }).click();
-      await page.getByRole('dialog', { name: 'Raise limit' }).waitFor();
+      await page.getByRole('button', { name: /Add \$0\.80 and continue/ }).click();
+      await page.getByText('Added $0.80. The agent picks it up on its next run.').waitFor();
     },
   },
   {
-    name: 'loop-close-item',
+    name: 'loop-stop-result',
     path: LOOP_PATH,
     prepare: async (page) => {
-      await page.getByRole('button', { name: /Close item/ }).click();
-      await page.getByRole('dialog', { name: 'Close item' }).waitFor();
+      await page.getByTestId('card-out-of-budget').getByRole('button', { name: /Stop the loop/ }).click();
+      await page.getByText(/Loop stopped. The ticket and the branch are kept/).waitFor();
+    },
+  },
+  {
+    name: 'loop-keep-going-result',
+    path: LOOP_PATH,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /Keep going/ }).click();
+      await page.getByText(/It keeps going/).waitFor();
+    },
+  },
+  {
+    name: 'loop-insights-more',
+    path: `${LOOP_PATH}&view=insights`,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'More detail' }).click();
+      await page.getByRole('button', { name: 'Less detail' }).waitFor();
+    },
+  },
+  {
+    name: 'loop-work-finished',
+    path: LOOP_PATH,
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /finished this week/ }).click();
+    },
+  },
+  {
+    name: 'loop-work-no-dollars',
+    path: LOOP_PATH,
+    mock: async (page) => {
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loops`,
+        (route) => route.fulfill(fulfillJson(200, loop.workLoops(false))),
+      );
+    },
+  },
+  {
+    name: 'loop-raise-limit',
+    path: LOOP_PATH,
+    mock: async (page) => {
+      const l = loop.workLoops();
+      l[0].children[0] = { ...l[0].children[0], budget_projection: null };
+      await page.route(
+        (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loops`,
+        (route) => route.fulfill(fulfillJson(200, l)),
+      );
+    },
+    prepare: async (page) => {
+      await page.getByRole('button', { name: /Add budget and continue/ }).click();
+      await page.getByRole('dialog', { name: 'Raise limit' }).waitFor();
     },
   },
   {
@@ -1867,7 +2046,7 @@ const WORKFLOW_SCENARIOS: Scenario[] = [
   },
   {
     name: 'workflow-loop-board',
-    path: `${LOOP_PATH}&view=board`,
+    path: `${LOOP_PATH}&view=insights`,
     mock: async (page) => {
       await page.route(
         (u) => u.pathname === `/api/v1/projects/${PROJECT_ID}/loops`,

@@ -243,6 +243,7 @@ async def test_needs_you_across_projects_hides_unreadable_and_counts(
     assert body["counts"] == {
         "ready": 2,
         "needs_human": 1,
+        "no_progress": 0,
         "proposed_checklist": 1,
         "total": 4,
         "truncated": False,
@@ -278,6 +279,34 @@ async def test_needs_you_across_projects_hides_unreadable_and_counts(
 
     # Every item the owner acts on is editable.
     assert all(item["can_act"] for item in body["items"])
+
+
+@pytest.mark.asyncio
+async def test_needs_you_no_progress_card(client: AsyncClient, db_session: AsyncSession):
+    """A child whose writer spent past the no-progress threshold without a new
+    change becomes a no_progress card with the writer and token figure."""
+    owner, key = await _make_user(db_session)
+    p1 = await _make_project(db_session, owner)
+
+    parent, children = await _make_parent(
+        db_session, p1, owner, {"token_budget": 200_000, "reviewer_persona": "reviewer"}, n=1
+    )
+    # 50,000 tokens (the threshold floor) with a head → a change, then no more.
+    await _make_run(db_session, p1, ticket_id=children[0], input_tokens=50_000)
+
+    resp = await client.get("/api/v1/me/loops/needs-you", headers=_hdrs(key))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    assert body["counts"]["no_progress"] == 1
+    assert body["counts"]["total"] == 1
+    by_kind = _by_kind(body["items"])
+    assert len(by_kind["no_progress"]) == 1
+    card = by_kind["no_progress"][0]
+    assert card["title"] == "No progress"
+    assert card["ticket_id"] == children[0]
+    assert card["reason"].startswith("atlas has spent 50,000 tokens on child-")
+    assert card["reason"].endswith(" and hasn't written a change yet.")
 
 
 @pytest.mark.asyncio

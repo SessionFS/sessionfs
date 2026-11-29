@@ -261,7 +261,7 @@ function TrendChart({ values, labels }: { values: number[]; labels: string[] }) 
 /* ── Your loop is learning ─────────────────────────────────────────── */
 
 /** Index of the week that contains the join date (0 when it predates the series). */
-function weekIndex(series: LearningClass['series'], joined: string): number {
+export function weekIndexOf(series: LearningClass['series'], joined: string): number {
   const j = joined.slice(0, 10);
   let at = 0;
   series.forEach((s, i) => {
@@ -295,7 +295,7 @@ export function Learning({ classes }: { classes: LearningClass[] }) {
                 </li>
               );
             }
-            const at = weekIndex(c.series, c.joined_at);
+            const at = weekIndexOf(c.series, c.joined_at);
             const before = c.series.slice(0, at).reduce((n, s) => n + s.count, 0);
             const since = c.series.slice(at).reduce((n, s) => n + s.count, 0);
             const joined = new Date(c.joined_at).toLocaleDateString('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -318,7 +318,7 @@ export function Learning({ classes }: { classes: LearningClass[] }) {
   );
 }
 
-function Sparkline({ series, marker, label }: { series: LearningClass['series']; marker: number | null; label: string }) {
+export function Sparkline({ series, marker, label }: { series: LearningClass['series']; marker: number | null; label: string }) {
   const w = 200;
   const h = 36;
   const pad = 4;

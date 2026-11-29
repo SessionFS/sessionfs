@@ -18,13 +18,32 @@ keys never see dollars — same rule as the spend rollups).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sessionfs.server.db.models import AgentRun, Project, Ticket, TicketComment
-from sessionfs.server.services.loop_budget import usage_for_runs
+from sessionfs.server.db.models import (
+    AgentRun,
+    MergeCheckPost,
+    Project,
+    PullRequest,
+    Ticket,
+    TicketComment,
+    TicketPrLink,
+    WorkQueueItem,
+)
+from sessionfs.server.services.loop_budget import (
+    implementer_progress,
+    no_progress_acknowledged,
+    no_progress_threshold,
+    usage_for_runs,
+)
+from sessionfs.server.services.review_loop import (
+    build_budget_projection,
+    build_trail,
+)
 from sessionfs.server.services.review_state import (
     ReviewFinding,
     compute_merge_readiness,
@@ -96,6 +115,26 @@ def _child_round(state: Any) -> int:
     return len(state.rounds) if state is not None else 0
 
 
+def _pr_shape(pr: PullRequest) -> dict:
+    """The ``pull_request`` field for one linked PR (Review Loop C2)."""
+    url = pr.external_url
+    if not (url and (url.startswith("https://") or url.startswith("http://"))):
+        url = None
+    return {
+        "provider": pr.provider,
+        "number": pr.number,
+        "url": url,
+        "state": "merged" if pr.merged_at is not None else pr.state,
+    }
+
+
+def _merge_check_shape(row: MergeCheckPost) -> dict | None:
+    """The ``merge_check`` field, or None when no state has been posted yet."""
+    if row.posted_state is None:
+        return None
+    return {"state": row.posted_state}
+
+
 def _build_child(
     *,
     child: Ticket,
@@ -105,6 +144,14 @@ def _build_child(
     key_minters: dict[str, frozenset[str] | None],
     budget: dict,
     show_dollars: bool,
+    item_status: str | None = None,
+    stopped_at: datetime | None = None,
+    reviewer_persona: str | None = None,
+    pull_request: dict | None = None,
+    merge_check: dict | None = None,
+    stopped_by_you: bool = False,
+    progress_ack_tokens: int | None = None,
+    progress_ack_head_sha: str | None = None,
 ) -> dict:
     """Reduce one child's pre-fetched records into the LoopChild shape."""
     usage = usage_for_runs(runs)
@@ -157,6 +204,11 @@ def _build_child(
         "ticket_id": child.id,
         "title": child.title,
         "status": child.status,
+        "item_status": item_status,
+        "reviewer_persona": reviewer_persona,
+        "pull_request": pull_request,
+        "merge_check": merge_check,
+        "stopped_by_you": stopped_by_you,
         "branch": branch,
         "head_sha": head_sha,
         "round": _child_round(state),
@@ -172,6 +224,43 @@ def _build_child(
     }
     if show_dollars and cost_usd is not None:
         out["cost_usd"] = round(cost_usd, 6)
+
+    # No-progress warning (redesign item 8): a writer that keeps spending
+    # without pushing a new commit. Only for children still being worked —
+    # a stopped, done or failed item is parked/settled, not spinning.
+    if item_status not in ("stopped", "done", "failed"):
+        progress = implementer_progress(runs)
+        threshold = no_progress_threshold(token_budget)
+        acknowledged = no_progress_acknowledged(
+            progress,
+            progress_ack_tokens=progress_ack_tokens,
+            progress_ack_head_sha=progress_ack_head_sha,
+            threshold=threshold,
+        )
+        if progress.tokens_since_change >= threshold and not acknowledged:
+            out["no_progress"] = {
+                "tokens_since_change": progress.tokens_since_change,
+                "threshold_tokens": threshold,
+                "writer": progress.writer or "The agent",
+            }
+            if show_dollars and progress.cost_usd_since_change:
+                out["no_progress"]["cost_usd_since_change"] = round(
+                    float(progress.cost_usd_since_change), 6
+                )
+
+    trail = build_trail(
+        runs=runs,
+        state=state,
+        comments=comments,
+        item_status=item_status,
+        stopped_at=stopped_at,
+        show_dollars=show_dollars,
+    )
+    out["trail"] = trail["trail"]
+    out["trail_truncated"] = trail["trail_truncated"]
+    out["budget_projection"] = build_budget_projection(
+        runs=runs, state=state, show_dollars=show_dollars
+    )
     return out
 
 
@@ -256,6 +345,7 @@ async def load_loops(
     loop_tickets: list[Ticket],
     show_dollars: bool,
     show_policy_names: bool = False,
+    viewer_user_id: str | None = None,
 ) -> list[dict]:
     """Return Loop dicts for the given parent issue tickets (no per-child N+1).
 
@@ -284,6 +374,15 @@ async def load_loops(
     comments_by_ticket: dict[str, list[dict]] = {}
     implementers_by_ticket: dict[str, list[tuple[str | None, str | None]]] = {}
     key_minters: dict[str, frozenset[str] | None] = {}
+    # The live work-queue cursor per child, keyed by (queue id, ticket id) so
+    # a child adopted by another queue never leaks its item_status into the
+    # wrong loop. Drives the ``stopped`` flag in the child shape (A1).
+    queue_ids: set[str] = set()
+    for t in loop_tickets:
+        qid = _loads_config(t.loop_config).get(_QUEUE_ID)
+        if qid:
+            queue_ids.add(qid)
+    items_by_ticket: dict[tuple[str, str], WorkQueueItem] = {}
 
     if child_ids:
         runs = (
@@ -334,6 +433,63 @@ async def load_loops(
             )
         )
 
+        if queue_ids:
+            item_rows = (
+                await db.execute(
+                    select(WorkQueueItem).where(
+                        WorkQueueItem.ticket_id.in_(child_ids),
+                        WorkQueueItem.work_queue_id.in_(queue_ids),
+                    )
+                )
+            ).scalars().all()
+            for item in item_rows:
+                items_by_ticket[(item.work_queue_id, item.ticket_id)] = item
+
+        # Linked pull requests (one query across all children), then their
+        # merge-check posts (one more query, keyed by provider/repo/head_sha).
+        newest_pr_by_ticket: dict[str, PullRequest] = {}
+        merge_check_by_key: dict[tuple[str, str, str, str], MergeCheckPost] = {}
+        pr_link_rows = (
+            await db.execute(
+                select(PullRequest, TicketPrLink.ticket_id)
+                .join(TicketPrLink, TicketPrLink.pr_id == PullRequest.id)
+                .where(TicketPrLink.ticket_id.in_(child_ids))
+            )
+        ).all()
+        prs_by_ticket: dict[str, list[PullRequest]] = {}
+        child_project = {c.id: c.project_id for c in children}
+        for pr, ticket_id in pr_link_rows:
+            # A link only counts inside the child's own project.
+            if pr.project_id != child_project.get(ticket_id):
+                continue
+            prs_by_ticket.setdefault(ticket_id, []).append(pr)
+        for ticket_id, prs in prs_by_ticket.items():
+            newest_pr_by_ticket[ticket_id] = max(
+                prs, key=lambda p: p.updated_at or p.created_at
+            )
+        merge_keys = {
+            (c.project_id, pr.provider, pr.repo, pr.head_sha)
+            for c in children
+            if (pr := newest_pr_by_ticket.get(c.id)) is not None and pr.head_sha
+        }
+        if merge_keys:
+            merge_conds = [
+                and_(
+                    MergeCheckPost.project_id == project_id,
+                    MergeCheckPost.provider == provider,
+                    MergeCheckPost.repo == repo,
+                    MergeCheckPost.head_sha == head_sha,
+                )
+                for project_id, provider, repo, head_sha in merge_keys
+            ]
+            merge_rows = (
+                await db.execute(select(MergeCheckPost).where(or_(*merge_conds)))
+            ).scalars().all()
+            merge_check_by_key = {
+                (r.project_id, r.provider, r.repo, r.head_sha): r
+                for r in merge_rows
+            }
+
     projects, merge_policies = await _approval_context(db, list(children))
 
     loops: list[dict] = []
@@ -350,6 +506,14 @@ async def load_loops(
         loop_children = children_by_parent.get(loop.id, [])
         children_out = []
         for c in loop_children:
+            item = items_by_ticket.get((config.get(_QUEUE_ID), c.id))
+            newest_pr = newest_pr_by_ticket.get(c.id)
+            merge_check: dict | None = None
+            if newest_pr is not None and newest_pr.head_sha:
+                row = merge_check_by_key.get(
+                    (c.project_id, newest_pr.provider, newest_pr.repo, newest_pr.head_sha)
+                )
+                merge_check = _merge_check_shape(row) if row is not None else None
             child_out = _build_child(
                 child=c,
                 runs=runs_by_ticket.get(c.id, []),
@@ -358,6 +522,23 @@ async def load_loops(
                 key_minters=key_minters,
                 budget=budget,
                 show_dollars=show_dollars,
+                item_status=item.item_status if item is not None else None,
+                stopped_at=item.stopped_at if item is not None else None,
+                reviewer_persona=config.get(_REVIEWER_PERSONA),
+                pull_request=_pr_shape(newest_pr) if newest_pr is not None else None,
+                merge_check=merge_check,
+                stopped_by_you=(
+                    item is not None
+                    and item.item_status == "stopped"
+                    and viewer_user_id is not None
+                    and item.stopped_by_user_id == viewer_user_id
+                ),
+                progress_ack_tokens=(
+                    item.progress_ack_tokens if item is not None else None
+                ),
+                progress_ack_head_sha=(
+                    item.progress_ack_head_sha if item is not None else None
+                ),
             )
             child_project = projects.get(c.project_id)
             await _fold_approvals(

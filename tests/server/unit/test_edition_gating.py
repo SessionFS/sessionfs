@@ -114,8 +114,22 @@ async def test_community_free_user_gets_pro_features_only(
     assert await get_effective_tier(user, db_session) == Tier.PRO
     features = get_features_for_tier(Tier.PRO)
     assert "project_context" in features
-    assert "review_loop" not in features
+    # The basic review loop is Community (CEO 2026-11-29); workflows and
+    # release tracking stay Team+.
+    assert "review_loop" in features
+    assert "workflow_templates" not in features
+    assert "release_tracking" not in features
     assert "session_helper" not in features
+
+
+@pytest.mark.asyncio
+async def test_enterprise_edition_pro_has_no_review_loop(monkeypatch):
+    monkeypatch.setenv("SFS_EDITION", "enterprise")
+    assert "review_loop" not in get_features_for_tier(Tier.PRO)
+    assert "review_loop" not in get_features_for_tier("pro")
+    for tier in (Tier.TEAM, Tier.ENTERPRISE):
+        features = get_features_for_tier(tier)
+        assert {"review_loop", "workflow_templates", "release_tracking"} <= features
 
 
 @pytest.mark.asyncio
@@ -129,8 +143,11 @@ async def test_community_project_ids_are_pro_scoped(
     assert project.id in await project_ids_with_feature(
         [project], "project_context", db_session, caller_tier=Tier.FREE
     )
-    assert project.id not in await project_ids_with_feature(
+    assert project.id in await project_ids_with_feature(
         [project], "review_loop", db_session, caller_tier=Tier.FREE
+    )
+    assert project.id not in await project_ids_with_feature(
+        [project], "workflow_templates", db_session, caller_tier=Tier.FREE
     )
     assert project.id not in await project_ids_with_feature(
         [project], "session_helper", db_session, caller_tier=Tier.FREE

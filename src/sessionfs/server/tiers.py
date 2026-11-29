@@ -106,9 +106,14 @@ TIER_FEATURES: dict[Tier, dict] = {
             "agent_tickets",
             "agent_runs",
             "review_requests",
-            # Review loops, workflows, releases, merge checks and loop share
-            # links stay Team+ even though tickets and runs are on every plan.
+            # Review loops, merge checks and loop share links: Team+ on the
+            # hosted cloud; the Community edition adds review_loop to its
+            # keyless Pro floor (COMMUNITY_EDITION_FEATURES).
             "review_loop",
+            # Workflow templates and release/deployment tracking (incl. per-org
+            # delivery webhooks) stay Team+ in every edition.
+            "workflow_templates",
+            "release_tracking",
             # Evaluations + model/dataset lineage writes (GitHub #121/#122).
             "evaluations",
             "team_handoff",
@@ -148,9 +153,14 @@ TIER_FEATURES: dict[Tier, dict] = {
             "agent_tickets",
             "agent_runs",
             "review_requests",
-            # Review loops, workflows, releases, merge checks and loop share
-            # links stay Team+ even though tickets and runs are on every plan.
+            # Review loops, merge checks and loop share links: Team+ on the
+            # hosted cloud; the Community edition adds review_loop to its
+            # keyless Pro floor (COMMUNITY_EDITION_FEATURES).
             "review_loop",
+            # Workflow templates and release/deployment tracking (incl. per-org
+            # delivery webhooks) stay Team+ in every edition.
+            "workflow_templates",
+            "release_tracking",
             # Evaluations + model/dataset lineage writes (GitHub #121/#122).
             "evaluations",
             "team_handoff",
@@ -180,8 +190,36 @@ TIER_FEATURES: dict[Tier, dict] = {
 }
 
 
+# Features the Community edition adds on top of its keyless Pro floor
+# (CEO 2026-11-29: the basic review loop is Community). The hosted cloud and
+# licensed installs run the Enterprise edition, where Pro stays as listed.
+COMMUNITY_EDITION_FEATURES = frozenset({"review_loop"})
+
+
 def get_features_for_tier(tier: Tier | str) -> set[str]:
-    """Get all features available for a tier."""
+    """Get all features available for a tier.
+
+    In the Community edition every resolved plan is Pro (tier_gate's keyless
+    floor), and Pro also gets ``COMMUNITY_EDITION_FEATURES``.
+    """
+    features = _base_features_for_tier(tier)
+    if features is not None and _is_pro(tier) and _community_edition():
+        return features | COMMUNITY_EDITION_FEATURES
+    return features if features is not None else set()
+
+
+def _is_pro(tier: Tier | str) -> bool:
+    return tier == Tier.PRO or tier == Tier.PRO.value
+
+
+def _community_edition() -> bool:
+    # Imported lazily: tier_gate imports this module at load time.
+    from sessionfs.server.tier_gate import get_edition
+
+    return get_edition() == "community"
+
+
+def _base_features_for_tier(tier: Tier | str) -> set[str] | None:
     if isinstance(tier, str):
         try:
             tier = Tier(tier)
@@ -190,7 +228,7 @@ def get_features_for_tier(tier: Tier | str) -> set[str]:
             if tier == "admin":
                 tier = Tier.ENTERPRISE
             else:
-                return set()
+                return None
     return set(TIER_FEATURES[tier]["features"])
 
 

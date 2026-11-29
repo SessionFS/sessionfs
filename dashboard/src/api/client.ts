@@ -1964,7 +1964,8 @@ export interface TicketReviewRound {
 export interface TicketReviewState {
   ticket_id: string;
   review_state: {
-    open_findings: { severity: string; text: string; round: number }[];
+    /** `harm` is the reviewer's harm tag (data-exposed, money-spent, …), null when untagged. */
+    open_findings: { severity: string; text: string; round: number; harm?: string | null }[];
     closed_findings: { severity: string; text: string; round: number }[];
     last_verdict: string | null;
     rounds: TicketReviewRound[];

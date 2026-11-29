@@ -210,6 +210,13 @@ def explain(
             "Open it to see what blocks the loop and move it forward.",
             f"From {loop}.",
         )
+    if kind == "loop_no_progress":
+        return _e(
+            f"“{_title(child_title) or 'A child'}” has no new change: {_cap(reason) or 'its writer keeps spending'}.",
+            _membership(basis, persona_name, thing="child"),
+            "Open it to see the work or pause the writer.",
+            f"From the review loop “{_title(loop_title) or 'yours'}”.",
+        )
     if kind == "loop_harmful_findings":
         n = int(harmful or 0)
         on_branch = f" on {_cap(branch)}" if branch else ""

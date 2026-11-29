@@ -414,3 +414,24 @@ def test_share_revoke_404():
     result = _invoke(fake, ["share", "revoke", "lsl_missing"])
     assert result.exit_code == 1, result.output
     assert "API error (404)" in result.output
+
+
+def test_loop_start_with_only_tasks_and_a_writer():
+    fake = _FakeApi(201, LOOP_PAYLOAD)
+    result = _invoke(
+        fake,
+        ["start", "My Loop", "--reviewer-persona", "reviewer", "--task", "tk_a",
+         "--task", "tk_b", "--writer", "atlas"],
+    )
+    assert result.exit_code == 0, result.output
+    body = fake.calls[0]["json_data"]
+    assert body["tickets"] == [{"existing_ticket_id": "tk_a"}, {"existing_ticket_id": "tk_b"}]
+    assert body["implementer_persona"] == "atlas"
+
+
+def test_loop_start_needs_a_ticket_or_a_task():
+    fake = _FakeApi(201, LOOP_PAYLOAD)
+    result = _invoke(fake, ["start", "My Loop", "--reviewer-persona", "reviewer"])
+    assert result.exit_code == 1
+    assert "--ticket or --task" in result.output
+    assert not fake.calls

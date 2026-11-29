@@ -685,6 +685,7 @@ REVIEW_LOOP_ITEM_STATUSES: tuple[str, ...] = (
     "done",
     "failed",
     "needs_human",
+    "stopped",
 )
 
 # Long-running jobs: sweeps and sync lags span seconds to hours.

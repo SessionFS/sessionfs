@@ -2,7 +2,7 @@
 title: "Workflow Templates"
 description: "Store a repeatable multi-agent plan (dispatch, fan-out implement, review, verify, document), start a review loop from it, and let your own orchestrator run the ready steps. SessionFS records and gates; it never starts an agent."
 availability:
-  feature: review_loop
+  feature: workflow_templates
   deployment: both
 ---
 
@@ -148,6 +148,6 @@ Budgets work exactly as in a review loop: token, dollar and round caps from `sta
 
 ## Access and plans
 
-Reading templates and plans needs read access to the project (service keys: `loops:read`). Writing project templates needs edit access and the project's plan to include the Review Loop (**Team** and above); writing org templates needs an org admin and the org's plan to include it. Starting a workflow is a loop write: **Team** and above, with the same rules as `start_review_loop` (service keys: `loops:write` plus the ticket and queue scopes). Approval-policy gates work with the approval policies of the template's org (approval policies are an Enterprise feature; the gate never passes in a personal project or without a matching policy).
+Reading templates and plans needs read access to the project (service keys: `loops:read`). Writing project templates needs edit access and the project's plan to include workflow templates (**Team** and above); writing org templates needs an org admin and the org's plan to include it. From v0.33.4 workflow templates are their own feature, so they stay Team+ even in the Community edition, which includes the basic review loop. Starting a workflow is a loop write: **Team** and above, with the same rules as `start_review_loop` (service keys: `loops:write` plus the ticket and queue scopes). Approval-policy gates work with the approval policies of the template's org (approval policies are an Enterprise feature; the gate never passes in a personal project or without a matching policy).
 
 Out of scope by design: SessionFS-run agents, cron triggers that start work, branching on model output, sub-workflows and cross-project workflows.

@@ -161,6 +161,8 @@ async def _make_run(
     role: str | None = "implementer",
     cost_basis: str | None = None,
     cost_usd: str | None = None,
+    status: str = "queued",
+    occurred_at: datetime | None = None,
 ) -> AgentRun:
     run = AgentRun(
         id=f"run_{uuid.uuid4().hex[:16]}",
@@ -174,6 +176,8 @@ async def _make_run(
         output_tokens=output_tokens,
         cost_basis=cost_basis,
         cost_usd=cost_usd,
+        status=status,
+        occurred_at=occurred_at,
         created_at=datetime.now(timezone.utc),
     )
     db.add(run)
@@ -195,6 +199,7 @@ async def _seed_clean_verdict(
     *,
     content: str = CLEAN,
     reviewed_commit: str = HEAD,
+    created_at: datetime | None = None,
 ) -> TicketComment:
     c = TicketComment(
         id=f"tc_{uuid.uuid4().hex[:16]}",
@@ -204,7 +209,7 @@ async def _seed_clean_verdict(
         content=content,
         verdict_trusted=True,
         reviewed_commit=reviewed_commit,
-        created_at=datetime.now(timezone.utc),
+        created_at=created_at or datetime.now(timezone.utc),
     )
     db.add(c)
     await db.commit()
@@ -771,6 +776,106 @@ async def test_list_loops_returns_all_parents(
     assert all("children" in loop for loop in loops)
 
 
+@pytest.mark.asyncio
+async def test_trail_and_budget_projection_dollar_visibility(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """Trail steps and the budget projection obey the dollar rule: the org
+    admin sees cost_usd on write/fix/review steps and last_round_cost_usd /
+    suggested_add_usd in the projection; a plain member and a service key see
+    the same steps with every dollar key ABSENT (never zero, never null)."""
+    admin, admin_key = await _make_user(db_session)
+    org = await _make_org(db_session)
+    await _add_org_member(db_session, org, admin, "admin")
+    project = await _make_project(db_session, admin, org=org)
+
+    resp = await _start_loop(
+        client, project, admin_key, _loop_body([{"title": "c"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    # Write + fix (finished implementer runs) and a trusted clean round after
+    # the fix, so the trail is write/fix/review and the projection is non-null.
+    await _make_run(
+        db_session, project, ticket_id=child_id, status="passed",
+        occurred_at=datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc),
+        cost_basis="reported", cost_usd="1.000000",
+    )
+    await _make_run(
+        db_session, project, ticket_id=child_id, status="passed",
+        occurred_at=datetime(2026, 10, 2, 10, 0, tzinfo=timezone.utc),
+        cost_basis="reported", cost_usd="2.000000",
+    )
+    reviewer, _ = await _make_user(db_session, name="reviewer")
+    await _seed_clean_verdict(
+        db_session, child_id, reviewer,
+        created_at=datetime(2026, 10, 3, 10, 0, tzinfo=timezone.utc),
+    )
+
+    member, member_key = await _make_user(db_session, name="member")
+    await _add_org_member(db_session, org, member, "member")
+    _, svc_key = await _make_service_key(db_session, org, admin, scopes=["loops:read"])
+
+    async def _child(key: str) -> dict:
+        r = await client.get(
+            f"/api/v1/projects/{project.id}/loops/{loop_id}", headers=_hdrs(key)
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["children"][0]
+
+    owner_child = await _child(admin_key)
+    assert [s["kind"] for s in owner_child["trail"]] == ["write", "fix", "review"]
+    assert owner_child["trail"][0]["cost_usd"] == "1.000000"
+    assert owner_child["trail"][1]["cost_usd"] == "2.000000"
+    assert owner_child["budget_projection"]["last_round_cost_usd"] == pytest.approx(2.0)
+    assert "suggested_add_usd" in owner_child["budget_projection"]
+
+    for key in (member_key, svc_key):
+        child = await _child(key)
+        assert [s["kind"] for s in child["trail"]] == ["write", "fix", "review"]
+        for step in child["trail"]:
+            assert "cost_usd" not in step
+        assert "last_round_cost_usd" not in child["budget_projection"]
+        assert "suggested_add_usd" not in child["budget_projection"]
+
+
+@pytest.mark.asyncio
+async def test_community_edition_free_user_reads_loop_status(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    """In the Community edition a stored Free plan is raised to the keyless Pro
+    floor, which carries review_loop — so a Free user can read the gated loop
+    status (and the derived trail/projection are present)."""
+    monkeypatch.setenv("SFS_EDITION", "community")
+    free, key = await _make_user(db_session, name="free", tier="free")
+    project = await _make_project(db_session, free)
+
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "c"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+    await _make_run(db_session, project, ticket_id=child_id, input_tokens=7)
+
+    listed = await client.get(
+        f"/api/v1/projects/{project.id}/loops", headers=_hdrs(key)
+    )
+    assert listed.status_code == 200, listed.text
+    assert {loop["title"] for loop in listed.json()} == {"Loop"}
+
+    one = await client.get(
+        f"/api/v1/projects/{project.id}/loops/{loop_id}", headers=_hdrs(key)
+    )
+    assert one.status_code == 200, one.text
+    child = one.json()["children"][0]
+    assert child["tokens"] == 7
+    assert "trail" in child
+    assert "budget_projection" in child
+
+
 # ── existence oracle + service-key scopes ─────────────────────────
 
 
@@ -855,7 +960,7 @@ async def test_loop_routes_share_one_404_body_across_miss_kinds(
 
     # project miss (read)
     r = await client.get(
-        f"/api/v1/projects/proj_missing/loops", headers=_hdrs(key)
+        "/api/v1/projects/proj_missing/loops", headers=_hdrs(key)
     )
     assert r.status_code == 404
     assert r.json() == loop_404
@@ -1079,7 +1184,7 @@ async def test_load_loops_has_no_per_child_n_plus_one(
     finally:
         event.remove(db_engine.sync_engine, "before_cursor_execute", _capture)
 
-    assert count_3 == count_6 == 6, captured
+    assert count_3 == count_6 == 8, captured
 
 
 # ── update (PATCH) ────────────────────────────────────────────────
@@ -1483,3 +1588,472 @@ async def test_start_brief_lists_active_checklist_items_with_check_text(
     ) in brief
     assert "Proposed trap" not in brief
     assert "Retired trap" not in brief
+
+
+# ── per-item stop/resume (Review Loop A1) ─────────────────────────
+
+
+async def _stop_child(client, project, key, loop_id, child_id):
+    return await client.post(
+        f"/api/v1/projects/{project.id}/loops/{loop_id}/children/{child_id}/stop",
+        headers=_hdrs(key),
+    )
+
+
+async def _resume_child(client, project, key, loop_id, child_id):
+    return await client.post(
+        f"/api/v1/projects/{project.id}/loops/{loop_id}/children/{child_id}/resume",
+        headers=_hdrs(key),
+    )
+
+
+@pytest.mark.asyncio
+async def test_stop_then_resume_parks_and_restores_child(
+    client: AsyncClient, db_session: AsyncSession
+):
+    from sessionfs.server.db.models import WorkQueueItem
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    child = await db_session.get(Ticket, child_id)
+    assert child is not None
+    item = (
+        await db_session.execute(
+            select(WorkQueueItem).where(WorkQueueItem.ticket_id == child_id)
+        )
+    ).scalars().one()
+
+    resp = await _stop_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ticket_id"] == child_id
+    assert body["item_status"] == "stopped"
+    assert "assigned to you" in body["message"]
+
+    await db_session.refresh(item)
+    assert item.item_status == "stopped"
+    assert item.stopped_at is not None
+    assert item.stopped_by_user_id == owner.id
+    assert item.stop_prior_status == "pending"
+    assert json.loads(item.stop_prior_assignee) == {
+        "persona": None,
+        "user_id": None,
+        "contact_id": None,
+    }
+
+    # The ticket is reassigned to the stopper; Ticket.status never changes.
+    await db_session.refresh(child)
+    assert child.assigned_user_id == owner.id
+    assert child.status == "open"
+
+    resp = await _resume_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["item_status"] == "pending"
+
+    await db_session.refresh(item)
+    assert item.item_status == "pending"
+    assert item.stopped_at is None
+    assert item.stopped_by_user_id is None
+    assert item.stop_prior_status is None
+    assert item.stop_prior_assignee is None
+
+    # Resume restored the prior (unassigned) assignee.
+    await db_session.refresh(child)
+    assert child.assigned_user_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prior_status,restored",
+    [
+        ("needs_human", "needs_human"),
+        ("failed", "failed"),
+        ("active", "pending"),
+        ("waiting", "pending"),
+    ],
+)
+async def test_resume_restores_prior_status(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    prior_status: str,
+    restored: str,
+):
+    from sessionfs.server.db.models import WorkQueueItem
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    item = (
+        await db_session.execute(
+            select(WorkQueueItem).where(WorkQueueItem.ticket_id == child_id)
+        )
+    ).scalars().one()
+    item.item_status = prior_status
+    await db_session.commit()
+
+    stop = await _stop_child(client, project, key, loop_id, child_id)
+    assert stop.status_code == 200, stop.text
+    assert stop.json()["item_status"] == "stopped"
+
+    resume = await _resume_child(client, project, key, loop_id, child_id)
+    assert resume.status_code == 200, resume.text
+    assert resume.json()["item_status"] == restored
+
+    await db_session.refresh(item)
+    assert item.item_status == restored
+
+
+@pytest.mark.asyncio
+async def test_stop_refuses_done_and_double_stop(
+    client: AsyncClient, db_session: AsyncSession
+):
+    from sessionfs.server.db.models import WorkQueueItem
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    # A done item can never be stopped.
+    item = (
+        await db_session.execute(
+            select(WorkQueueItem).where(WorkQueueItem.ticket_id == child_id)
+        )
+    ).scalars().one()
+    item.item_status = "done"
+    await db_session.commit()
+    resp = await _stop_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["message"] == (
+        "This loop item is already done or stopped, so it cannot be stopped."
+    )
+
+    # Back to pending → first stop wins, second stop is refused.
+    item.item_status = "pending"
+    await db_session.commit()
+    first = await _stop_child(client, project, key, loop_id, child_id)
+    assert first.status_code == 200, first.text
+    second = await _stop_child(client, project, key, loop_id, child_id)
+    assert second.status_code == 409, second.text
+
+
+@pytest.mark.asyncio
+async def test_resume_refuses_non_stopped(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    # The item is still "pending" — resuming it must be refused.
+    resp = await _resume_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["message"] == (
+        "This loop item is not stopped, so it cannot be resumed."
+    )
+
+
+@pytest.mark.asyncio
+async def test_stop_resume_share_loop_404_body_across_misses(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    loop_404 = {
+        "error": {"code": "404", "details": {}, "message": "Loop not found"}
+    }
+
+    # Project miss.
+    r = await client.post(
+        f"/api/v1/projects/proj_missing/loops/{loop_id}/children/{child_id}/stop",
+        headers=_hdrs(key),
+    )
+    assert r.status_code == 404, r.text
+    assert r.json() == loop_404
+
+    # Loop miss.
+    for verb in ("stop", "resume"):
+        r = await client.post(
+            f"/api/v1/projects/{project.id}/loops/tk_missing/children/{child_id}/{verb}",
+            headers=_hdrs(key),
+        )
+        assert r.status_code == 404, r.text
+        assert r.json() == loop_404
+
+    # Child miss (a ticket id that isn't a child of the loop).
+    r = await _stop_child(client, project, key, loop_id, "tk_missing")
+    assert r.status_code == 404, r.text
+    assert r.json() == loop_404
+
+
+@pytest.mark.asyncio
+async def test_stop_service_key_rejected_people_only(
+    client: AsyncClient, db_session: AsyncSession
+):
+    admin, admin_key = await _make_user(db_session, name="admin")
+    org = await _make_org(db_session)
+    await _add_org_member(db_session, org, admin, "admin")
+    project = await _make_project(db_session, admin, org=org)
+
+    resp = await _start_loop(
+        client, project, admin_key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    _, svc_key = await _make_service_key(
+        db_session,
+        org,
+        admin,
+        scopes=["loops:write", "tickets:write", "work_queues:write"],
+    )
+    resp = await _stop_child(client, project, svc_key, loop_id, child_id)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == "service_key_not_allowed"
+
+    resp = await _resume_child(client, project, svc_key, loop_id, child_id)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == "service_key_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_stop_refuses_captured_session_reader(
+    client: AsyncClient, db_session: AsyncSession
+):
+    from sessionfs.server.db.models import Session
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    # A captured-session reader can read the project but not edit it.
+    reader, reader_key = await _make_user(db_session, name="reader")
+    db_session.add(
+        Session(
+            id=f"ses_{uuid.uuid4().hex[:16]}",
+            user_id=reader.id,
+            title="synced from the same repo",
+            tags="[]",
+            source_tool="claude-code",
+            blob_key="x",
+            blob_size_bytes=0,
+            etag="x",
+            git_remote_normalized=project.git_remote_normalized,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            uploaded_at=datetime.now(timezone.utc),
+        )
+    )
+    await db_session.commit()
+
+    resp = await _stop_child(client, project, reader_key, loop_id, child_id)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == "project_edit_forbidden"
+
+
+class TestConcurrentStopResume:
+    """Two concurrent stop/resume requests need two database connections.
+
+    The shared in-memory engine uses a StaticPool, so every session borrows
+    the same sqlite3 connection; one request's rollback would unwind the
+    other's uncommitted guarded UPDATE. A file-backed database gives each
+    session its own pooled connection, which is what the rowcount-1 guard is
+    meant to be tested against (same setup as TestConcurrentStart).
+    """
+
+    @pytest.fixture
+    async def db_engine(self, tmp_path):
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from sessionfs.server.db.engine import install_sqlite_unicode_lower
+        from sessionfs.server.db.models import Base
+
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{tmp_path / 'loops_stop.db'}",
+            connect_args={"check_same_thread": False, "timeout": 30},
+        )
+        install_sqlite_unicode_lower(engine)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        yield engine
+        await engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_double_stop_and_resume_one_wins(
+        self, client: AsyncClient, db_session: AsyncSession
+    ):
+        import asyncio
+
+        owner, key = await _make_user(db_session)
+        project = await _make_project(db_session, owner)
+        resp = await _start_loop(
+            client, project, key, _loop_body([{"title": "child"}], title="Loop")
+        )
+        assert resp.status_code == 201, resp.text
+        loop_id = resp.json()["loop_id"]
+        child_id = resp.json()["tickets"][0]["id"]
+
+        stops = await asyncio.gather(
+            _stop_child(client, project, key, loop_id, child_id),
+            _stop_child(client, project, key, loop_id, child_id),
+        )
+        assert sorted(r.status_code for r in stops) == [200, 409]
+
+        resumes = await asyncio.gather(
+            _resume_child(client, project, key, loop_id, child_id),
+            _resume_child(client, project, key, loop_id, child_id),
+        )
+        assert sorted(r.status_code for r in resumes) == [200, 409]
+
+
+@pytest.mark.asyncio
+async def test_stop_resume_community_edition_allowed(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("SFS_EDITION", "community")
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+
+    # The basic review loop is Community: stop and resume both succeed.
+    stop = await _stop_child(client, project, key, loop_id, child_id)
+    assert stop.status_code == 200, stop.text
+    resume = await _resume_child(client, project, key, loop_id, child_id)
+    assert resume.status_code == 200, resume.text
+
+
+async def _loop_with_persona_child(client, db_session, name="atlas"):
+    import uuid as _uuid
+
+    from sessionfs.server.db.models import AgentPersona
+
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    persona = AgentPersona(
+        id=f"per_{_uuid.uuid4().hex[:16]}",
+        project_id=project.id,
+        name=name,
+        role="Backend",
+        created_by=owner.id,
+    )
+    db_session.add(persona)
+    await db_session.commit()
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    assert resp.status_code == 201, resp.text
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+    child = await db_session.get(Ticket, child_id)
+    child.assigned_to = name
+    child.assigned_user_id = None
+    await db_session.commit()
+    return owner, key, project, persona, loop_id, child_id
+
+
+@pytest.mark.asyncio
+async def test_stop_resume_round_trips_a_persona_assignee(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key, project, _persona, loop_id, child_id = await _loop_with_persona_child(
+        client, db_session
+    )
+    resp = await _stop_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    child = await db_session.get(Ticket, child_id)
+    await db_session.refresh(child)
+    # Assigning the stopper (a person) clears the persona: one assignee.
+    assert child.assigned_user_id == owner.id
+    assert child.assigned_to is None
+
+    resp = await _resume_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    await db_session.refresh(child)
+    assert child.assigned_to == "atlas"
+    assert child.assigned_user_id is None
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_stopper_when_prior_persona_is_gone(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key, project, persona, loop_id, child_id = await _loop_with_persona_child(
+        client, db_session, name="ghost"
+    )
+    resp = await _stop_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    persona.is_active = False
+    await db_session.commit()
+
+    resp = await _resume_child(client, project, key, loop_id, child_id)
+    # The resume itself still succeeds; only the stale assignee is skipped.
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["item_status"] == "pending"
+    child = await db_session.get(Ticket, child_id)
+    await db_session.refresh(child)
+    assert child.assigned_user_id == owner.id
+    assert child.assigned_to is None
+
+
+@pytest.mark.asyncio
+async def test_stopped_child_trail_ends_with_a_stopped_step(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    resp = await _start_loop(
+        client, project, key, _loop_body([{"title": "child"}], title="Loop")
+    )
+    loop_id = resp.json()["loop_id"]
+    child_id = resp.json()["tickets"][0]["id"]
+    resp = await _stop_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["trail"][-1]["kind"] == "stopped"
+    assert resp.json()["trail"][-1]["at"] is not None
+
+    resp = await _resume_child(client, project, key, loop_id, child_id)
+    assert resp.status_code == 200, resp.text
+    assert all(step["kind"] != "stopped" for step in resp.json()["trail"])

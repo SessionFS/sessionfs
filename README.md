@@ -283,6 +283,8 @@ All file paths are relative to workspace root. Sessions are append-only — conf
 
 ## Status
 
+**v0.33.4 — Public Beta.** 13396 backend tests + 2546 dashboard tests passing. Database migrations 001–142 (067 and 068 unused). 149 MCP tools. The Review Loop page is rebuilt so anyone can tell what it is and what to do: a first visit that explains it and sets it up, a Work tab that only shows what needs you (out of budget, ready to merge, no change yet), a plain-sentence story of each change, and Insights with your checklist. The basic review loop is now in the Community edition.
+
 **v0.33.3 — Public Beta.** 13486 backend tests + 2424 dashboard tests passing. Database migrations 001–139 (067 and 068 unused). 149 MCP tools. Large session uploads no longer run the server out of memory (the DLP scan streams the archive), the session helper stops a question at 25 tool calls, 3 failures in a row or 150k input tokens and says why, and the helper, MCP agents and `sfs org jira search` can search Jira, limited to projects you can read.
 
 **v0.33.2 — Public Beta.** 13410 backend tests + 2410 dashboard tests passing. Database migrations 001–139 (067 and 068 unused). 148 MCP tools. The dashboard container image now applies Alpine security updates on top of its base image. Since 0.33.1 the hosted service is no longer deployed from public workflows, a release image tag always means the exact public release, and `/health` reports `edition` and `ee_loaded`.

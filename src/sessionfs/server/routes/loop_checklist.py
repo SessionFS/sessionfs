@@ -12,7 +12,10 @@ Routes under ``/api/v1/projects/{project_id}``:
     GET   /loop-checklist.md            — markdown of ACTIVE items (briefs)
     POST  /loop-checklist               — create/propose (editor, manual)
     POST  /loop-checklist/seed          — offer the 6 generic seed items
-    PATCH /loop-checklist/{item_id}     — accept / retire / edit (editor)
+    PATCH /loop-checklist/{item_id}     — accept / retire / reword / undo (editor)
+    POST  /loop-checklist/{item_id}/decline   — "Not useful" (editor)
+    POST  /loop-checklist/{item_id}/restore   — undo "Not useful" (editor)
+    GET   /loop-checklist/{item_id}/revisions — wording history (readers)
 
 Access mirrors the spend surface: a user key with no read standing on the
 project gets the byte-identical 404 (existence-oracle, review checklist #2);
@@ -45,7 +48,11 @@ from sessionfs.server.auth.project_access import (
     user_can_access_project,
 )
 from sessionfs.server.db.engine import get_db
-from sessionfs.server.db.models import LoopChecklistItem, Project
+from sessionfs.server.db.models import (
+    LoopChecklistItem,
+    LoopChecklistRevision,
+    Project,
+)
 from sessionfs.server.routes.knowledge import _get_project_for_auth
 from sessionfs.server.sanitize import sanitize_archive_string
 
@@ -252,8 +259,25 @@ def _item_to_dict(item: LoopChecklistItem) -> dict[str, Any]:
         "accepted_service_key_id": item.accepted_service_key_id,
         "accepted_service_key_name": item.accepted_service_key_name,
         "accepted_at": _iso(item.accepted_at),
+        "version": item.version,
+        "effective_since": _iso(item.effective_since),
+        "declined_at": _iso(item.declined_at),
+        "declined_by_user_id": item.declined_by_user_id,
+        "declined_at_times_found": item.declined_at_times_found,
         "created_at": _iso(item.created_at),
         "updated_at": _iso(item.updated_at),
+    }
+
+
+def _revision_to_dict(rev: LoopChecklistRevision) -> dict[str, Any]:
+    return {
+        "id": rev.id,
+        "item_id": rev.item_id,
+        "version": rev.version,
+        "title": rev.title,
+        "check_text": rev.check_text,
+        "actor_user_id": rev.actor_user_id,
+        "created_at": _iso(rev.created_at),
     }
 
 
@@ -299,7 +323,7 @@ class _ChecklistCreate(BaseModel):
 
 
 class _ChecklistPatch(BaseModel):
-    status: str | None = None  # 'active' (accept) | 'retired'
+    status: str | None = None  # 'active' (accept) | 'proposed' | 'retired'
     title: str | None = None
     check_text: str | None = None
 
@@ -309,8 +333,8 @@ class _ChecklistPatch(BaseModel):
         if v is None:
             return None
         v = (v or "").strip().lower()
-        if v not in {"active", "retired"}:
-            raise ValueError("status must be one of: active, retired")
+        if v not in {"active", "proposed", "retired"}:
+            raise ValueError("status must be one of: active, proposed, retired")
         return v
 
     @field_validator("title")
@@ -517,11 +541,14 @@ async def patch_checklist_item(
     auth: AuthContext = Depends(require_scope("loops:write")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Accept (→ active), retire (→ retired) or edit a checklist item.
+    """Accept, retire, undo ("Add to checklist"), or reword a checklist item.
 
     Accepting records ``accepted_by_user_id`` on the proposed→active
     transition only, preserving the original acceptor on a re-accept (same
-    audit-first-transition convention as knowledge dismiss).
+    audit-first-transition convention as knowledge dismiss). ``effective_since``
+    is set when the item becomes active. Rewording an active item first writes
+    its previous wording as a ``loop_checklist_revisions`` row, then bumps
+    ``version`` and resets ``effective_since``; the slug never changes.
     """
     project = await _write_scope(project_id, auth, db)
     result = await db.execute(
@@ -536,25 +563,185 @@ async def patch_checklist_item(
     if item is None:
         raise HTTPException(404, "Checklist item not found")
 
+    now = datetime.now(timezone.utc)
+    was_active = item.status == "active"
+
     if body.status == "active":
         if item.status != "active":
             item.accepted_by_user_id = _stamp_user_id(auth)
             item.accepted_actor_type = auth.actor_type
             item.accepted_service_key_id = auth.service_key_id
             item.accepted_service_key_name = auth.service_key_name
-            item.accepted_at = datetime.now(timezone.utc)
+            item.accepted_at = now
+            item.effective_since = now
         item.status = "active"
     elif body.status == "retired":
         item.status = "retired"
+    elif body.status == "proposed":
+        # Undo "Add to checklist": an active rule drops back to the inbox.
+        item.status = "proposed"
 
-    if body.title is not None:
-        item.title = _sanitize_text(body.title)
-    if body.check_text is not None:
-        item.check_text = _sanitize_text(body.check_text)
+    if was_active and (body.title is not None or body.check_text is not None):
+        new_title = (
+            _sanitize_text(body.title) if body.title is not None else item.title
+        )
+        new_check_text = (
+            _sanitize_text(body.check_text)
+            if body.check_text is not None
+            else item.check_text
+        )
+        if new_title != item.title or new_check_text != item.check_text:
+            db.add(
+                LoopChecklistRevision(
+                    id=f"lcr_{uuid.uuid4().hex[:16]}",
+                    item_id=item.id,
+                    version=item.version,
+                    title=item.title,
+                    check_text=item.check_text,
+                    actor_user_id=_stamp_user_id(auth),
+                )
+            )
+            item.version += 1
+            item.effective_since = now
+            item.title = new_title
+            item.check_text = new_check_text
+    else:
+        # Proposed / retired items edit their text in place without a wording
+        # revision (only accepted rules carry a revision history).
+        if body.title is not None:
+            item.title = _sanitize_text(body.title)
+        if body.check_text is not None:
+            item.check_text = _sanitize_text(body.check_text)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Two rewords of the same rule at once race on (item_id, version);
+        # the other one landed, so this one is a conflict, not a server error.
+        await db.rollback()
+        raise HTTPException(
+            409, "This rule was just reworded by someone else. Reload and try again."
+        )
     await db.refresh(item)
     return _item_to_dict(item)
+
+
+@router.post("/{project_id}/loop-checklist/{item_id}/decline")
+async def decline_checklist_item(
+    project_id: str,
+    item_id: str,
+    auth: AuthContext = Depends(require_scope("loops:write")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Mark a proposed suggestion "Not useful" (→ retired, declined columns set).
+
+    The guarded UPDATE means a concurrent restore can't also win: only one of
+    decline/restore lands the transition. ``declined_at_times_found`` records
+    the hit count at decline time so a later re-hit must clear it by three.
+    """
+    project = await _write_scope(project_id, auth, db)
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        update(LoopChecklistItem)
+        .where(
+            LoopChecklistItem.id == item_id,
+            LoopChecklistItem.project_id == project.id,
+            LoopChecklistItem.status == "proposed",
+        )
+        .values(
+            status="retired",
+            declined_at=now,
+            declined_by_user_id=_stamp_user_id(auth),
+            declined_at_times_found=LoopChecklistItem.times_found,
+        )
+    )
+    if result.rowcount != 1:
+        item = await _load_item(db, project.id, item_id)
+        if item is None:
+            raise HTTPException(404, "Checklist item not found")
+        raise HTTPException(409, "Only a proposed item can be declined")
+    await db.commit()
+    item = await _load_item(db, project.id, item_id)
+    assert item is not None
+    return _item_to_dict(item)
+
+
+@router.post("/{project_id}/loop-checklist/{item_id}/restore")
+async def restore_checklist_item(
+    project_id: str,
+    item_id: str,
+    auth: AuthContext = Depends(require_scope("loops:write")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Undo "Not useful": a declined item returns to proposed (declined cleared).
+
+    The guard ``declined_at IS NOT NULL`` distinguishes a declined item from a
+    manually retired one — only a declined item can be restored.
+    """
+    project = await _write_scope(project_id, auth, db)
+    result = await db.execute(
+        update(LoopChecklistItem)
+        .where(
+            LoopChecklistItem.id == item_id,
+            LoopChecklistItem.project_id == project.id,
+            LoopChecklistItem.status == "retired",
+            LoopChecklistItem.declined_at.is_not(None),
+        )
+        .values(
+            status="proposed",
+            declined_at=None,
+            declined_by_user_id=None,
+            declined_at_times_found=None,
+        )
+    )
+    if result.rowcount != 1:
+        item = await _load_item(db, project.id, item_id)
+        if item is None:
+            raise HTTPException(404, "Checklist item not found")
+        raise HTTPException(409, "Only a declined item can be restored")
+    await db.commit()
+    item = await _load_item(db, project.id, item_id)
+    assert item is not None
+    return _item_to_dict(item)
+
+
+@router.get("/{project_id}/loop-checklist/{item_id}/revisions")
+async def list_checklist_revisions(
+    project_id: str,
+    item_id: str,
+    auth: AuthContext = Depends(require_scope("loops:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List the immutable wording history for a checklist item, oldest first."""
+    project = await _read_scope(project_id, auth, db)
+    item = await _load_item(db, project.id, item_id)
+    if item is None:
+        raise HTTPException(404, "Checklist item not found")
+    rows = (
+        (
+            await db.execute(
+                select(LoopChecklistRevision)
+                .where(LoopChecklistRevision.item_id == item.id)
+                .order_by(LoopChecklistRevision.version)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [_revision_to_dict(r) for r in rows]
+
+
+async def _load_item(
+    db: AsyncSession, project_id: str, item_id: str
+) -> LoopChecklistItem | None:
+    return (
+        await db.execute(
+            select(LoopChecklistItem).where(
+                LoopChecklistItem.id == item_id,
+                LoopChecklistItem.project_id == project_id,
+            )
+        )
+    ).scalar_one_or_none()
 
 
 # ── Proposals from findings (called from the agent-run complete path) ──
@@ -759,7 +946,15 @@ async def _bump(
     The counter increment is a single guarded UPDATE so concurrent re-hits
     never lose a count (review checklist #11); the refs list is appended on
     the already-selected row and capped to the most recent N.
+
+    "Not useful" (A2): a declined item still counts its re-hits, but it only
+    returns to ``proposed`` (clearing the declined columns) once it has been
+    hit three times past its decline point.
     """
+    # Capture the post-increment count BEFORE the UPDATE: the UPDATE's
+    # synchronize_session fetch refreshes item.times_found to the new value,
+    # so reading it afterwards would double-count the increment.
+    new_times_found = (item.times_found or 0) + 1
     await db.execute(
         update(LoopChecklistItem)
         .where(LoopChecklistItem.id == item.id)
@@ -768,6 +963,16 @@ async def _bump(
             last_found_at=now,
         )
     )
+    if (
+        item.status == "retired"
+        and item.declined_at is not None
+        and item.declined_at_times_found is not None
+        and new_times_found >= item.declined_at_times_found + 3
+    ):
+        item.status = "proposed"
+        item.declined_at = None
+        item.declined_by_user_id = None
+        item.declined_at_times_found = None
     refs = _decode_refs(item.source_finding_refs)
     refs.append(ref)
     item.source_finding_refs = json.dumps(refs[-_MAX_FINDING_REFS:])

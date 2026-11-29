@@ -7,11 +7,12 @@ import PublicLoopShare from './PublicLoopShare';
 import { ShareLinkDialog } from './ShareLinkDialog';
 import { StoryView } from './StoryView';
 import { ShipReports } from './ShipReport';
-import { loops, needsYou, publicShipReport, releaseList, shareLinks, shipReport, story } from './fixtures';
+import { loops, needsYou, publicShipReport, publicStory, releaseList, shareLinks, shipReport, story } from './fixtures';
 import { axe } from '../../test/axe';
 
 const hooks = vi.hoisted(() => ({
   useNeedsYouItems: vi.fn(),
+  useDismissFinding: vi.fn(() => ({ dismiss: { mutateAsync: vi.fn(), isPending: false }, undo: { mutateAsync: vi.fn(), isPending: false } })),
   useShareLinks: vi.fn(),
   useCreateShareLink: vi.fn(),
   useRevokeShareLink: vi.fn(),
@@ -197,7 +198,7 @@ function stubFetch(status: number, body: unknown) {
 
 describe('Public loop share page', () => {
   it('renders a story read-only, sends no auth header and sets noindex', async () => {
-    const fetchFn = stubFetch(200, story());
+    const fetchFn = stubFetch(200, publicStory());
     const { container, unmount } = renderPublic();
     expect(await screen.findByRole('heading', { name: 'Record token usage per run' })).toBeInTheDocument();
     const [url, init] = fetchFn.mock.calls[0];
@@ -205,8 +206,10 @@ describe('Public loop share page', () => {
     expect(JSON.stringify(init ?? {})).not.toMatch(/authorization/i);
     expect(init.credentials).toBe('omit');
     expect(document.head.querySelector('meta[name="robots"][content="noindex"]')).not.toBeNull();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Run record' })).not.toBeInTheDocument();
+    // Only the fold; nothing that acts on the loop.
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Show these 3 steps']);
+    expect(screen.queryByRole('link', { name: 'See the agent run' })).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\$\d/);
     expect(await axe(container)).toHaveNoViolations();
     unmount();
     expect(document.head.querySelector('meta[name="robots"]')).toBeNull();

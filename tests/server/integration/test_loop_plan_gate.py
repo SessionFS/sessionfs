@@ -28,9 +28,13 @@ from tests.server.integration import test_loop_needs_you as ny
 from tests.server.integration import test_loop_share_links as sl
 
 
-def _plan_error(resp) -> None:
+def _plan_error(resp, feature: str = "review_loop") -> None:
     assert resp.status_code == 403, resp.text
-    assert "review_loop" in resp.text
+    assert feature in resp.text
+
+
+def _plan_error_rt(resp) -> None:
+    _plan_error(resp, "release_tracking")
 
 
 async def _free_project(db: AsyncSession):
@@ -55,7 +59,7 @@ async def test_release_writes_gated_reads_open(
         ("/releases/v1/deployments", {"environment": "prod", "source": "manual"}),
         ("/releases/v1/tickets", {"ticket_ids": ["tk_x"]}),
     ):
-        _plan_error(await client.post(base + path, json=body, headers=h))
+        _plan_error_rt(await client.post(base + path, json=body, headers=h))
 
     assert (await client.get(base + "/releases", headers=h)).status_code == 200
     assert (await client.get(base + "/ship-report", headers=h)).status_code != 403

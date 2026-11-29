@@ -10,12 +10,14 @@ import type { GlossaryId } from '../../help/glossary';
 const KIND_LABEL: Record<NeedsYouKind, string> = {
   ready: 'Ready to merge',
   needs_human: 'Needs a person',
+  no_progress: 'No change yet',
   proposed_checklist: 'Checklist proposal',
 };
 
 const KIND_TERM: Record<NeedsYouKind, GlossaryId> = {
   ready: 'merge-ready',
   needs_human: 'needs-human',
+  no_progress: 'needs-human',
   proposed_checklist: 'loop-checklist',
 };
 

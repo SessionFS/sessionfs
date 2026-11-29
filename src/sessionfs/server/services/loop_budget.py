@@ -39,6 +39,16 @@ from sessionfs.server.services.review_state import compute_review_state
 # Dollar cost bases that count toward a dollar budget (mirrors agent_spend).
 _DOLLAR_COST_BASES: tuple[str, ...] = ("reported", "estimated")
 
+# Review Loop redesign item 8 — the no-progress warning. The threshold is a
+# quarter of the loop's token budget, never below 50,000 tokens; when the
+# loop has no token budget it is a flat 200,000 tokens.
+_MIN_NO_PROGRESS_TOKENS = 50_000
+_NO_BUDGET_NO_PROGRESS_TOKENS = 200_000
+
+# Implementer run roles (an implementer run writes a change; a reviewer run
+# only reads one).
+_IMPLEMENTER_ROLES: tuple[str, ...] = ("implementer", "ui-implementer")
+
 
 def _run_tokens(run: AgentRun) -> int:
     """Token total for one run (input + output + cache read/write)."""
@@ -47,6 +57,85 @@ def _run_tokens(run: AgentRun) -> int:
         + int(run.output_tokens or 0)
         + int(run.cache_read_tokens or 0)
         + int(run.cache_write_tokens or 0)
+    )
+
+
+@dataclass(frozen=True)
+class ImplementerProgress:
+    """Tokens/dollars since a loop child's last real change.
+
+    ``tokens_since_change`` is the token total of the implementer runs at and
+    after the most recent run that recorded a new head commit (or every run
+    when no change has been recorded). ``last_change_head_sha`` is that
+    commit, ``writer`` the persona name of the latest implementer run.
+    """
+
+    tokens_since_change: int = 0
+    cost_usd_since_change: Decimal = Decimal("0")
+    last_change_head_sha: str | None = None
+    writer: str | None = None
+
+
+def implementer_progress(runs: Iterable[AgentRun]) -> ImplementerProgress:
+    """Reduce a child's implementer runs into its no-progress position.
+
+    An implementer run is a "change" when it records a ``head_sha`` that
+    differs from the previous implementer run that also recorded one (the
+    first such run is always a change). A run with no ``head_sha`` never
+    starts a new window. The change run's own tokens/dollars count toward the
+    window, so a writer who just pushed and kept spending starts from zero.
+    """
+    tokens = 0
+    cost = Decimal("0")
+    last_change_head: str | None = None
+    prev_head: str | None = None
+    writer: str | None = None
+    for run in runs:
+        if run.role not in _IMPLEMENTER_ROLES:
+            continue
+        writer = run.persona_name or writer
+        head = run.head_sha
+        if head is not None and head != prev_head:
+            last_change_head = head
+            prev_head = head
+            tokens = 0
+            cost = Decimal("0")
+        tokens += _run_tokens(run)
+        if run.cost_basis in _DOLLAR_COST_BASES and run.cost_usd is not None:
+            cost += Decimal(str(run.cost_usd))
+    return ImplementerProgress(
+        tokens_since_change=tokens,
+        cost_usd_since_change=cost,
+        last_change_head_sha=last_change_head,
+        writer=writer,
+    )
+
+
+def no_progress_threshold(token_budget: int | None) -> int:
+    """The token floor at which the no-progress warning fires for a loop."""
+    if token_budget is None:
+        return _NO_BUDGET_NO_PROGRESS_TOKENS
+    return max(_MIN_NO_PROGRESS_TOKENS, token_budget // 4)
+
+
+def no_progress_acknowledged(
+    progress: ImplementerProgress,
+    *,
+    progress_ack_tokens: int | None,
+    progress_ack_head_sha: str | None,
+    threshold: int,
+) -> bool:
+    """Whether a prior "keep going" acknowledgement still silences the warning.
+
+    The acknowledgement only counts while the child is still working toward the
+    same last change: the stored head must match the current last-change head,
+    and spending must still be below the ack point plus one more threshold (the
+    warning returns after another full threshold of no progress).
+    """
+    return (
+        progress_ack_tokens is not None
+        and progress_ack_head_sha == progress.last_change_head_sha
+        and progress.tokens_since_change < progress_ack_tokens + threshold
     )
 
 

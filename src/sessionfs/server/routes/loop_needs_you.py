@@ -44,6 +44,7 @@ class NeedsYouItem(BaseModel):
 class NeedsYouCounts(BaseModel):
     ready: int
     needs_human: int
+    no_progress: int
     proposed_checklist: int
     total: int
     # True when more loops exist than one request evaluates (newest first).

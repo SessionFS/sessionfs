@@ -61,10 +61,59 @@ export interface LoopBudget {
   max_rounds?: number;
 }
 
+/* ── Trail: one ordered list of steps per loop child ── */
+
+export type TrailKind = 'write' | 'review' | 'fix' | 'stopped' | 'working';
+export type TrailOutcome = 'found_problems' | 'found_nothing' | 'nothing_new';
+export interface TrailStep {
+  kind: TrailKind;
+  /** Review steps only; null for every other kind (and a review still under way). */
+  outcome: TrailOutcome | null;
+  /** The commit the step wrote or reviewed, when one was recorded. */
+  commit: string | null;
+  /** Null when the record has no time (a stop without one). */
+  at: string | null;
+  tokens: number | null;
+  /** Dollar-visible callers only; absent (never zero) for everyone else. */
+  cost_usd?: string;
+  /** On a `working` step: who is running (absent on older servers). */
+  working_role?: 'implementer' | 'reviewer' | string | null;
+}
+
+/** The "SessionFS review loop" check as last posted (absent on older servers). */
+export interface MergeCheck {
+  state: 'success' | 'failure' | 'pending' | 'action_required' | 'neutral' | string;
+}
+/** The pull request a loop child is bound to (absent on older servers). */
+export interface LoopPullRequest {
+  provider: 'github' | 'gitlab' | string;
+  number: number | null;
+  url: string | null;
+  state: string | null;
+}
+
+/** What the last finished round cost and fixed (null until a fix was reviewed). */
+export interface BudgetProjection {
+  last_round_tokens: number;
+  /** Dollar-visible callers only. */
+  last_round_cost_usd?: number;
+  last_round_problems_fixed: number;
+  open_problems: number;
+  /** Null when the last round fixed nothing (no rate to project from). */
+  suggested_add_tokens: number | null;
+  /** Dollar-visible callers only; null like the token suggestion. */
+  suggested_add_usd?: number | null;
+}
+
+/** The child's review queue item state (`stopped` after a person stopped it). */
+export type LoopItemStatus = 'pending' | 'active' | 'waiting' | 'needs_human' | 'failed' | 'done' | 'stopped' | string;
+
 export interface LoopChild {
   ticket_id: string;
   title: string;
   status: string;
+  /** Absent on older servers. */
+  item_status?: LoopItemStatus | null;
   branch: string | null;
   head_sha: string | null;
   /** Review rounds so far. */
@@ -83,7 +132,40 @@ export interface LoopChild {
   not_ready_reasons: string[];
   approvals?: TicketApproval[];
   warnings?: string[];
+  /** Recorded steps, oldest first. Absent on servers that don't send it yet. */
+  trail?: TrailStep[];
+  /** True when older steps were left out of `trail`. */
+  trail_truncated?: boolean;
+  budget_projection?: BudgetProjection | null;
+  /** The check as posted for the PR's commit; null when none was posted. */
+  merge_check?: MergeCheck | null;
+  pull_request?: LoopPullRequest | null;
+  /** The loop's reviewer persona (a name, never an id). */
+  reviewer_persona?: string | null;
+  /** On a stopped child: whether the caller stopped it. */
+  stopped_by_you?: boolean;
+  /** The writer has spent a set share of its budget without a new commit
+   *  (server work in progress; the Work tab card comes in a later phase). */
+  no_progress?: NoProgress | null;
 }
+
+export interface NoProgress {
+  tokens_since_change: number;
+  threshold_tokens: number;
+  /** The writer's name, or "The agent". */
+  writer?: string;
+  /** Dollar-visible callers only. */
+  cost_usd_since_change?: number;
+}
+
+/** GET /projects/{id}/trusted-reviewer-names: readable by every project member. */
+export interface TrustedReviewerName {
+  persona: string;
+  scope: 'project' | 'org' | string;
+}
+
+/** POST …/children/{ticket}/stop and /resume: the updated child plus a sentence. */
+export type LoopChildChange = LoopChild & { message: string };
 export interface Loop {
   id: string;
   title: string;
@@ -104,6 +186,8 @@ export interface CaughtFinding {
 }
 export interface CostPoint {
   period: string;
+  /** Changes finished in the period (absent on older servers). */
+  changes?: number;
   tokens: number;
   cost_usd?: number;
 }
@@ -133,6 +217,27 @@ export interface LoopInsights {
   learning: LearningClass[];
   /** Absent on older servers. */
   scoreboard?: ScoreboardRow[];
+  /** Every finding reviewers raised in the window (dismissed ones included). */
+  findings_raised?: number;
+  /** Findings a person marked as not a real problem (never in `caught`). */
+  findings_dismissed?: number;
+  /** From the project's finished loops; null until there are 5. */
+  budget_recommendation?: BudgetRecommendation | null;
+  /** Loop writing + reviewing spend in the window. */
+  period_tokens?: number;
+  /** Dollar-visible callers only. */
+  period_cost_usd?: number;
+}
+
+export interface BudgetRecommendation {
+  finished_count: number;
+  rounds_p25: number;
+  rounds_p75: number;
+  tokens_p50: number;
+  tokens_p80: number;
+  /** Dollar-visible callers only. */
+  cost_usd_mean?: number;
+  cost_usd_p80?: number;
 }
 
 export type StoryKind =
@@ -166,6 +271,15 @@ export interface StoryEvent {
   cost_usd?: number;
   version?: string;
   environment?: string;
+  /** The server's plain sentence for this event, shown verbatim. */
+  sentence?: string;
+  /** On a finding: a person marked it as not a real problem. */
+  dismissed?: boolean;
+  dismissed_at?: string | null;
+  /** On a finding: its position in the run's findings (for dismissing it). */
+  finding_index?: number;
+  /** On a dismissed finding: the dismissal, so it can be undone. */
+  dismissal_id?: string;
 }
 export interface StoryPr {
   id: string;
@@ -197,6 +311,17 @@ export interface Story {
   prs?: StoryPr[];
   releases?: StoryRelease[];
   deployments?: StoryDeployment[];
+  /** One or two plain sentences about the whole change. */
+  summary?: string;
+  /** Same steps as the loop child's dot trail. */
+  trail?: TrailStep[];
+  trail_truncated?: boolean;
+  /** Older review comments were left out of the story. */
+  history_truncated?: boolean;
+  /** The "SessionFS review loop" check, only when the server reports it. */
+  merge_check?: MergeCheck | null;
+  /** One sentence for the folded middle steps; null on short stories. */
+  fold_summary?: string | null;
 }
 
 export interface ReleaseSummary {
@@ -260,7 +385,7 @@ export interface ShipReport {
 
 /* ── Org-wide inbox and share links ── */
 
-export type NeedsYouKind = 'ready' | 'needs_human' | 'proposed_checklist';
+export type NeedsYouKind = 'ready' | 'needs_human' | 'no_progress' | 'proposed_checklist';
 export interface NeedsYouItem {
   kind: NeedsYouKind;
   project_id: string;
@@ -275,7 +400,7 @@ export interface NeedsYouItem {
 }
 export interface NeedsYouResponse {
   items: NeedsYouItem[];
-  counts: { ready: number; needs_human: number; proposed_checklist: number; total: number };
+  counts: { ready: number; needs_human: number; no_progress?: number; proposed_checklist: number; total: number };
 }
 
 export interface ShareLink {
@@ -331,6 +456,31 @@ export interface ChecklistItem {
   accepted_at: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** Where reviewers caught it: `{run_id, title}` per finding. */
+  source_finding_refs?: { run_id?: string; title?: string }[];
+  /** Wording version; a reword makes a new one. */
+  version?: number;
+  /** When this wording started applying (activation or last reword). */
+  effective_since?: string | null;
+  /** Set when a person said "Not useful". */
+  declined_at?: string | null;
+}
+/** PATCH …/loop-checklist/{id}: a status change, or a reword of an active rule. */
+export interface ChecklistPatch {
+  status?: ChecklistStatus;
+  title?: string;
+  check_text?: string;
+}
+export interface FindingDismissal {
+  id: string;
+  project_id: string;
+  ticket_id: string;
+  run_id: string;
+  finding_index: number;
+  finding_title: string | null;
+  reason: string | null;
+  dismissed_by_user_id: string | null;
+  created_at: string | null;
 }
 export interface SeedResult {
   created: ChecklistItem[];
@@ -353,6 +503,61 @@ export interface CloseResult {
 export interface Range {
   from?: string;
   to?: string;
+}
+
+/* ── Starting a loop (POST /projects/{id}/loops, routes/loops.py LoopCreate) ── */
+
+export type LoopTicketSpec =
+  | { title: string; description?: string; acceptance_criteria?: string[] }
+  /** Adopt an existing open task as the loop's change. */
+  | { existing_ticket_id: string };
+export interface LoopCreateBody {
+  /** An issue to adopt as the loop parent. */
+  from_ticket_id?: string;
+  title?: string;
+  description?: string;
+  tickets: LoopTicketSpec[];
+  reviewer_persona: string;
+  /** The writer; an active agent other than the reviewer. */
+  implementer_persona?: string;
+  token_budget?: number;
+  /** Org owners/admins (or the personal-project owner) only. */
+  cost_budget_usd?: number;
+  max_review_rounds?: number;
+}
+export interface LoopCreated {
+  loop_id: string;
+  tickets: { id: string; title: string; brief_markdown: string }[];
+  queue_id: string;
+  reviewer: { persona: string; trusted: boolean; setup_hint: string | null };
+}
+
+/* ── Setup signals for the first visit ── */
+
+/** GET /api/v1/me/review-runners (routes/review_runners.py `_runner_dict`). */
+export interface ReviewRunner {
+  id: string;
+  owner_user_id: string;
+  name: string;
+  kind: 'local' | 'ci' | string;
+  project_ids: string[];
+  status: 'active' | 'retired' | string;
+  last_seen_at: string | null;
+  created_at: string | null;
+  retired_at: string | null;
+}
+/** GET /api/v1/orgs/{org}/trusted-reviewers (org owners/admins only). */
+export interface TrustedReviewer {
+  id: string;
+  org_id: string | null;
+  project_id: string | null;
+  user_id: string | null;
+  service_key_id: string | null;
+  reviewer_persona: string;
+  is_active: boolean;
+  created_by_user_id: string | null;
+  created_at: string;
+  revoked_at: string | null;
 }
 
 const enc = encodeURIComponent;
@@ -404,10 +609,36 @@ export function createReviewLoopApi(baseUrl: string, apiKey: string) {
       send<Loop>('PATCH', `${base(projectId)}/loops/${enc(loopId)}`, body),
     closeLoopItem: (projectId: string, loopId: string, ticketId: string) =>
       send<CloseResult>('POST', `${base(projectId)}/loops/${enc(loopId)}/children/${enc(ticketId)}/close`),
+    stopLoopItem: (projectId: string, loopId: string, ticketId: string) =>
+      send<LoopChildChange>('POST', `${base(projectId)}/loops/${enc(loopId)}/children/${enc(ticketId)}/stop`),
+    resumeLoopItem: (projectId: string, loopId: string, ticketId: string) =>
+      send<LoopChildChange>('POST', `${base(projectId)}/loops/${enc(loopId)}/children/${enc(ticketId)}/resume`),
+    keepGoing: (projectId: string, loopId: string, ticketId: string) =>
+      send<{ ticket_id: string; loop_id: string }>('POST', `${base(projectId)}/loops/${enc(loopId)}/children/${enc(ticketId)}/keep-going`),
+    undoKeepGoing: async (projectId: string, loopId: string, ticketId: string) => {
+      const resp = await fetch(`${baseUrl}${base(projectId)}/loops/${enc(loopId)}/children/${enc(ticketId)}/keep-going`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!resp.ok) throw new ApiError(resp.status, await resp.text());
+    },
     listChecklist: (projectId: string) => get<ChecklistItem[]>(`${base(projectId)}/loop-checklist`),
     seedChecklist: (projectId: string) => send<SeedResult>('POST', `${base(projectId)}/loop-checklist/seed`),
-    patchChecklistItem: (projectId: string, itemId: string, status: 'active' | 'retired') =>
-      send<ChecklistItem>('PATCH', `${base(projectId)}/loop-checklist/${enc(itemId)}`, { status }),
+    patchChecklistItem: (projectId: string, itemId: string, body: ChecklistPatch) =>
+      send<ChecklistItem>('PATCH', `${base(projectId)}/loop-checklist/${enc(itemId)}`, body),
+    declineChecklistItem: (projectId: string, itemId: string) =>
+      send<ChecklistItem>('POST', `${base(projectId)}/loop-checklist/${enc(itemId)}/decline`),
+    restoreChecklistItem: (projectId: string, itemId: string) =>
+      send<ChecklistItem>('POST', `${base(projectId)}/loop-checklist/${enc(itemId)}/restore`),
+    dismissFinding: (projectId: string, ticketId: string, body: { run_id: string; finding_index: number; reason?: string }) =>
+      send<FindingDismissal>('POST', `${base(projectId)}/tickets/${enc(ticketId)}/finding-dismissals`, body),
+    undoFindingDismissal: async (projectId: string, ticketId: string, dismissalId: string) => {
+      const resp = await fetch(`${baseUrl}${base(projectId)}/tickets/${enc(ticketId)}/finding-dismissals/${enc(dismissalId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!resp.ok) throw new ApiError(resp.status, await resp.text());
+    },
     listLoops: (projectId: string) => get<Loop[]>(`${base(projectId)}/loops`),
     getInsights: (projectId: string, r: Range = {}) =>
       get<LoopInsights>(`${base(projectId)}/loop-insights${qs({ from: r.from, to: r.to })}`),
@@ -422,6 +653,13 @@ export function createReviewLoopApi(baseUrl: string, apiKey: string) {
       get<ShipReport>(`${base(projectId)}/releases/${enc(version)}/ship-report`),
     getMonthlyShipReport: (projectId: string, month: string) =>
       get<ShipReport>(`${base(projectId)}/ship-report${qs({ month })}`),
+    startLoop: (projectId: string, body: LoopCreateBody) =>
+      send<LoopCreated>('POST', `${base(projectId)}/loops`, body),
+    listMyRunners: () => get<{ runners: ReviewRunner[] }>('/api/v1/me/review-runners'),
+    listTrustedReviewerNames: (projectId: string) =>
+      get<TrustedReviewerName[]>(`${base(projectId)}/trusted-reviewer-names`),
+    listTrustedReviewers: (orgId: string) =>
+      get<TrustedReviewer[]>(`/api/v1/orgs/${enc(orgId)}/trusted-reviewers`),
     getStory: (projectId: string, ticketId: string) =>
       get<Story>(`${base(projectId)}/tickets/${enc(ticketId)}/story`),
   };

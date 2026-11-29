@@ -896,8 +896,9 @@ Start a loop: adopt an existing issue (`from_ticket_id`) or create a new parent 
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `tickets` | array | yes | Child tasks: `{title, description, acceptance_criteria}` |
+| `tickets` | array | yes | Child tasks: `{title, description, acceptance_criteria}`, or `{existing_ticket_id}` to adopt an existing task (v0.33.4) |
 | `reviewer_persona` | string | yes | Persona that reviews the children |
+| `implementer_persona` | string | no | Persona that writes every child (v0.33.4); must be active and different from `reviewer_persona` |
 | `title` | string | no | Parent issue title; required unless you adopt an issue (ignored with `from_ticket_id`) |
 | `description` | string | no | Parent issue description |
 | `from_ticket_id` | string | no | Existing issue (`tk_...`) to adopt as the loop parent |
