@@ -69,6 +69,18 @@ export function resolve(method: string, pathname: string): MockResult | null {
     return ok({ confirmed: false, target: d.contacts[0], source_id: decodeURIComponent(contactMerge[2]), participants_moved: 3, tickets_moved: 1, aliases_added: ['Marta Lindqvist-Haraldsdóttir'] });
   }
   if (!get && /^\/api\/v1\/orgs\/[^/]+\/contacts\/suggestions\/apply$/.test(path)) return ok({ applied: 3, skipped: 1 });
+  // Review Loop: stop / resume answer with the child and a sentence.
+  const loopChange = !get && path.match(/^\/api\/v1\/projects\/[^/]+\/loops\/[^/]+\/children\/([^/]+)\/(stop|resume)$/);
+  if (loopChange) {
+    const child = loop.workLoops()[0].children.find((c) => c.ticket_id === decodeURIComponent(loopChange[1]));
+    return ok({
+      ...child,
+      item_status: loopChange[2] === 'stop' ? 'stopped' : 'needs_human',
+      message: loopChange[2] === 'stop'
+        ? 'Loop stopped. The ticket and the branch are kept, and the ticket is now assigned to you. Nothing was merged.'
+        : 'Loop resumed.',
+    });
+  }
   if (!get) return ok({ status: 'ok' });
 
   // For You (the dashboard home).
@@ -77,9 +89,10 @@ export function resolve(method: string, pathname: string): MockResult | null {
   if (/^\/api\/v1\/me\/for-you\/items\/[^/]+\/context$/.test(path)) return ok(fy.fyItemContext);
 
   // Review Loop org-wide inbox and the public share page.
+  if (path === '/api/v1/me/review-runners') return ok({ runners: loop.reviewRunners() });
   if (path === '/api/v1/me/loops/needs-you') return ok(loop.needsYou());
   if (path === '/api/v1/me/loops/needs-you/count') return ok({ count: loop.needsYou().counts.total });
-  if (path === '/api/v1/share/loop/story-token') return ok(loop.story());
+  if (path === '/api/v1/share/loop/story-token') return ok(loop.publicStory());
   if (path === '/api/v1/share/loop/ship-token') return ok(loop.publicShipReport());
   if (/^\/api\/v1\/share\/loop\//.test(path)) return { status: 404, body: { detail: 'Share link not found' } };
   // A session share link that was revoked or never existed.
@@ -137,18 +150,23 @@ export function resolve(method: string, pathname: string): MockResult | null {
     if (rest === '/assignable-users') return ok(d.assignableUsers);
     if (rest === '/tickets') return ok(d.tickets.map((t) => (t.id === d.LINKED_TICKET_ID ? d.linkedTicket : t)));
     // Review Loop (shapes follow routes/loops.py, review_loop.py, loop_checklist.py, spend.py).
-    if (rest === '/loops') return ok(loop.loops());
+    if (rest === '/loops') return ok(loop.workLoops());
+    if (rest === '/trusted-reviewer-names') return ok([{ persona: 'codex-reviewer', scope: 'org' }]);
+    if (rest === '/spend') return ok({ totals: { runs: 9, input_tokens: 900000, output_tokens: 200000, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, cost_usd: 3.4 }, groups: [] });
     if (rest === '/workflow-templates') return ok(wf.templates());
     if (/^\/workflows\/[^/]+\/plan$/.test(rest)) return ok(wf.plan());
     if (rest === '/loop-insights') return ok(loop.insights());
     if (rest === '/releases') return ok(loop.releaseList());
     if (rest.startsWith('/releases/') && rest.endsWith('/ship-report')) return ok(loop.shipReport());
     if (rest === '/ship-report') return ok(loop.shipReport());
-    if (rest === '/loop-checklist') return ok(loop.checklist());
+    if (rest === '/loop-checklist') return ok(loop.insightsChecklist());
     if (rest === '/loop-share-links') return ok(loop.shareLinks());
-    const loopTicket = rest.match(/^\/tickets\/(tk_child\d)\/(story|spend)$/);
+    const loopTicket = rest.match(/^\/tickets\/(tk_child\d)\/(story|spend|review-state)$/);
     if (loopTicket) {
       if (loopTicket[2] === 'story') return ok(loop.story());
+      if (loopTicket[2] === 'review-state') {
+        return ok(loopTicket[1] === 'tk_child2' ? loop.parkedReviewState() : { ticket_id: loopTicket[1], review_state: null });
+      }
       return ok({ totals: { runs: 3, input_tokens: 180000, output_tokens: 60000, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, cost_usd: 1.4 }, per_persona: [], per_model: [], review_rounds: 3 });
     }
     const tk = rest.match(/^\/tickets\/([^/]+)(\/.*)?$/);
@@ -241,6 +259,7 @@ export function resolve(method: string, pathname: string): MockResult | null {
     if (rest === '/groups') return ok(d.projectGroups);
     if (/^\/groups\/[^/]+$/.test(rest)) return ok(d.projectGroupDetail);
     if (rest === '/personas') return ok(d.orgPersonas);
+    if (rest === '/trusted-reviewers') return ok(loop.trustedReviewers());
     if (rest === '/sso/provider') return ok(d.ssoProvider);
     if (rest === '/sso/domains') return ok(d.ssoDomains);
     if (rest === '/sso/break-glass') return ok([]);

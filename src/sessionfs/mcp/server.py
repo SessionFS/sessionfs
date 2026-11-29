@@ -3500,11 +3500,13 @@ _TOOLS = [
                             "title": {"type": "string"},
                             "description": {"type": "string"},
                             "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                            "existing_ticket_id": {"type": "string", "description": "Adopt this existing task ticket (tk_...) as the child instead of creating a new one; title is ignored when set."},
                         },
                         "required": ["title"],
                     },
                 },
                 "reviewer_persona": {"type": "string", "description": "Persona name that reviews the children."},
+                "implementer_persona": {"type": "string", "description": "Writer persona assigned to every child (optional)."},
                 "token_budget": {"type": "integer", "description": "Optional token budget for the loop."},
                 "cost_budget_usd": {"type": "number", "description": "Optional dollar budget (org owner/admin only)."},
                 "max_review_rounds": {"type": "integer", "description": "Optional review-round cap (no default)."},
@@ -7183,19 +7185,25 @@ async def _handle_start_review_loop(args: dict) -> dict:
         return {"error": "tickets must be a non-empty list of briefs"}
     normalized_tickets: list[dict] = []
     for i, t in enumerate(tickets):
-        if not isinstance(t, dict) or not str(t.get("title", "")).strip():
-            return {"error": f"tickets[{i}].title is required"}
-        normalized_tickets.append(
-            {
-                "title": str(t["title"]).strip(),
-                "description": str(t.get("description", "") or ""),
-                "acceptance_criteria": [
-                    str(a)
-                    for a in t.get("acceptance_criteria", [])
-                    if isinstance(a, str)
-                ],
-            }
-        )
+        if not isinstance(t, dict):
+            return {"error": f"tickets[{i}] must be an object"}
+        existing = str(t.get("existing_ticket_id", "") or "").strip()
+        title = str(t.get("title", "") or "").strip()
+        if not existing and not title:
+            return {"error": f"tickets[{i}] needs a title or existing_ticket_id"}
+        entry: dict[str, Any] = {
+            "description": str(t.get("description", "") or ""),
+            "acceptance_criteria": [
+                str(a)
+                for a in t.get("acceptance_criteria", [])
+                if isinstance(a, str)
+            ],
+        }
+        if existing:
+            entry["existing_ticket_id"] = existing
+        else:
+            entry["title"] = title
+        normalized_tickets.append(entry)
 
     reviewer_persona = str(args.get("reviewer_persona", "")).strip()
     if not reviewer_persona:
@@ -7228,6 +7236,10 @@ async def _handle_start_review_loop(args: dict) -> dict:
         "tickets": normalized_tickets,
         "reviewer_persona": reviewer_persona,
     }
+    if isinstance(args.get("implementer_persona"), str) and args[
+        "implementer_persona"
+    ].strip():
+        body["implementer_persona"] = args["implementer_persona"].strip()
     if isinstance(args.get("title"), str) and args["title"].strip():
         body["title"] = args["title"].strip()
     if isinstance(args.get("description"), str) and args["description"].strip():

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthContext';
-import { createReviewLoopApi, type LoopBudgetPatch, type Range, type ShareTarget } from '../api/reviewLoop';
+import { createReviewLoopApi, type ChecklistPatch, type LoopBudgetPatch, type Range, type ShareTarget } from '../api/reviewLoop';
 
 /**
  * Review Loop reads. Light polling only (no websockets): the board refreshes
@@ -35,6 +35,17 @@ export function useLoopInsights(projectId: string | undefined, range: Range = {}
     enabled: enabled && !!projectId,
     staleTime: 60_000,
     refetchInterval: 120_000,
+  });
+}
+
+/** Project spend for a period (dollars only for dollar-visible callers). */
+export function useProjectSpend(projectId: string | undefined, range: Range = {}) {
+  const { api, enabled } = useApi();
+  return useQuery({
+    queryKey: ['loopSpend', projectId, range.from ?? null, range.to ?? null],
+    queryFn: () => api!.getSpend(projectId!, 'role', range),
+    enabled: enabled && !!projectId,
+    staleTime: 60_000,
   });
 }
 
@@ -112,6 +123,39 @@ export function useCloseLoopItem(projectId: string) {
   });
 }
 
+/** Stop a loop item (people only); the ticket and branch are kept. */
+export function useStopLoopItem(projectId: string) {
+  const { api } = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { loopId: string; ticketId: string }) => api!.stopLoopItem(projectId, v.loopId, v.ticketId),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['loops', projectId] }),
+  });
+}
+
+/** Undo a stop: the item goes back to where it was. */
+export function useResumeLoopItem(projectId: string) {
+  const { api } = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { loopId: string; ticketId: string }) => api!.resumeLoopItem(projectId, v.loopId, v.ticketId),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['loops', projectId] }),
+  });
+}
+
+/** "Keep going" on a no-progress warning, and its Undo. */
+export function useKeepGoing(projectId: string) {
+  const { api } = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { loopId: string; ticketId: string; undo?: boolean }): Promise<void> => {
+      if (v.undo) await api!.undoKeepGoing(projectId, v.loopId, v.ticketId);
+      else await api!.keepGoing(projectId, v.loopId, v.ticketId);
+    },
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['loops', projectId] }),
+  });
+}
+
 function useChecklistInvalidate(projectId: string) {
   const qc = useQueryClient();
   return () => {
@@ -130,10 +174,43 @@ export function usePatchChecklistItem(projectId: string) {
   const { api } = useApi();
   const done = useChecklistInvalidate(projectId);
   return useMutation({
-    mutationFn: (v: { itemId: string; status: 'active' | 'retired' }) =>
-      api!.patchChecklistItem(projectId, v.itemId, v.status),
+    mutationFn: (v: { itemId: string } & ChecklistPatch) => {
+      const { itemId, ...body } = v;
+      return api!.patchChecklistItem(projectId, itemId, body);
+    },
     onSuccess: done,
   });
+}
+
+/** "Not useful" on a suggestion, and its Undo. */
+export function useDeclineChecklistItem(projectId: string) {
+  const { api } = useApi();
+  const done = useChecklistInvalidate(projectId);
+  return useMutation({
+    mutationFn: (v: { itemId: string; undo?: boolean }) =>
+      v.undo ? api!.restoreChecklistItem(projectId, v.itemId) : api!.declineChecklistItem(projectId, v.itemId),
+    onSuccess: done,
+  });
+}
+
+/** Mark a review finding as not a real problem, and its Undo. */
+export function useDismissFinding(projectId: string, ticketId: string) {
+  const { api } = useApi();
+  const qc = useQueryClient();
+  const done = () => {
+    void qc.invalidateQueries({ queryKey: ['loopStory', projectId, ticketId] });
+    void qc.invalidateQueries({ queryKey: ['loopInsights', projectId] });
+  };
+  return {
+    dismiss: useMutation({
+      mutationFn: (v: { run_id: string; finding_index: number; reason?: string }) => api!.dismissFinding(projectId, ticketId, v),
+      onSuccess: done,
+    }),
+    undo: useMutation({
+      mutationFn: (dismissalId: string) => api!.undoFindingDismissal(projectId, ticketId, dismissalId),
+      onSuccess: done,
+    }),
+  };
 }
 
 /** Sidebar badge: lightly polled, like the notification bell. */

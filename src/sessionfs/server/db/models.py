@@ -3151,7 +3151,8 @@ class WorkQueueItem(Base):
         Index("idx_wqi_ticket", "ticket_id"),
         CheckConstraint(
             "item_status IN "
-            "('pending', 'active', 'waiting', 'done', 'failed', 'needs_human')",
+            "('pending', 'active', 'waiting', 'done', 'failed', 'needs_human', "
+            "'stopped')",
             name="ck_work_queue_item_status",
         ),
         CheckConstraint(
@@ -3220,6 +3221,28 @@ class WorkQueueItem(Base):
     )
     auto_close_review_kind: Mapped[str | None] = mapped_column(
         String(20), nullable=True
+    )
+    # Review Loop A1 (migration 140) — stop/resume provenance. A plain string
+    # user reference (the PG-only FK users.id ON DELETE SET NULL lives in the
+    # migration; SQLite carries no FK, mirroring Ticket.assigned_user_id).
+    stopped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    stopped_by_user_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    stop_prior_status: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    # JSON: {"persona": ..., "user_id": ..., "contact_id": ...}.
+    stop_prior_assignee: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Review Loop redesign item 8 (migration 142) — a person's "keep going"
+    # acknowledgement of the no-progress warning. The warning stays quiet
+    # while the last-change head still matches ``progress_ack_head_sha`` and
+    # tokens since that change are below ``progress_ack_tokens + threshold``.
+    progress_ack_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    progress_ack_head_sha: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
     )
     # Count of EMITTED directives / action attempts (runaway guard); passive
     # waits do NOT increment it.
@@ -7179,11 +7202,100 @@ class LoopChecklistItem(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Review Loop A2 (migration 141) — reword and "Not useful".
+    # ``version`` counts wording revisions (``loop_checklist_revisions``);
+    # ``effective_since`` is set when the item becomes active and on every
+    # reword (insights count effectiveness from it, falling back to
+    # ``accepted_at``). The declined columns are set by "Not useful" and
+    # cleared when the item returns to ``proposed``. ``declined_by_user_id``
+    # is a plain string (the PG-only FK users.id ON DELETE SET NULL lives in
+    # the migration, mirroring Ticket.assigned_user_id).
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    effective_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    declined_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    declined_by_user_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    declined_at_times_found: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class LoopFindingDismissal(Base):
+    """A person's dismissal of one review finding as not a real problem
+    (Review Loop A2 — migration 141).
+
+    Keyed by ``(run_id, finding_index)``: the finding is its position in the
+    reviewer run's ``findings`` JSON list. A dismissal only feeds counts —
+    merge readiness, verdict trust, review state and loop state never read it.
+    ``finding_title`` is redacted text (≤200); ``reason`` is optional redacted
+    text (≤500). ``dismissed_by_user_id`` is a plain string (the PG-only FK
+    users.id ON DELETE SET NULL lives in the migration).
+    """
+
+    __tablename__ = "loop_finding_dismissals"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id", "finding_index", name="uq_loop_finding_dismissal"
+        ),
+        Index("idx_loop_finding_dismissal_ticket", "ticket_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # lfd_<hex>
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    ticket_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    finding_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    finding_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    dismissed_by_user_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LoopChecklistRevision(Base):
+    """One immutable wording version of a checklist item (Review Loop A2 —
+    migration 141).
+
+    Rewording an active item first writes its previous title/check_text here,
+    then bumps the item's ``version``. ``actor_user_id`` is a plain string
+    (the PG-only FK users.id ON DELETE SET NULL lives in the migration).
+    """
+
+    __tablename__ = "loop_checklist_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "item_id", "version", name="uq_loop_checklist_revision"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # lcr_<hex>
+    item_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("loop_checklist_items.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    check_text: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoopChild } from '../../api/reviewLoop';
 import { LoopBoard } from './LoopBoard';
 import ReviewLoopTab from './ReviewLoopTab';
+import { NeedsYou } from './Panels';
 import { designProblem, forecast, laneStages } from './boardModel';
 import { checklist, insights, loops } from './fixtures';
 import { axe } from '../../test/axe';
@@ -20,9 +21,22 @@ const { hooks } = vi.hoisted(() => ({
     useCloseLoopItem: vi.fn(),
     useSeedChecklist: vi.fn(),
     usePatchChecklistItem: vi.fn(),
+    useReleases: vi.fn(),
+    useShipReport: vi.fn(),
+    useStopLoopItem: vi.fn(),
+    useKeepGoing: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false, error: null })),
+    useProjectSpend: vi.fn(() => ({ data: { totals: { runs: 9, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, cost_usd: 4.18 }, groups: [] }, isLoading: false, error: null })),
+    useDeclineChecklistItem: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({}), isPending: false, error: null })),
+    useDismissFinding: vi.fn(() => ({ dismiss: { mutateAsync: vi.fn().mockResolvedValue({ id: 'fd_1' }), isPending: false }, undo: { mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false } })),
+    useResumeLoopItem: vi.fn(),
   },
 }));
 vi.mock('../../hooks/useReviewLoop', () => hooks);
+vi.mock('../../hooks/useWorkflows', () => ({ useWorkflowPlan: () => ({ data: undefined, isLoading: true, error: null }) }));
+vi.mock('../../hooks/useTickets', () => ({
+  useTicketReviewState: () => ({ data: { ticket_id: 't', review_state: null }, isLoading: false, error: null }),
+}));
+
 
 const ok = (data: unknown) => ({ data, isLoading: false, error: null });
 const idle = () => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({}), isPending: false, error: null });
@@ -37,6 +51,11 @@ function setup(l = loops(), list = checklist()) {
   hooks.useCloseLoopItem.mockReturnValue(idle());
   hooks.useSeedChecklist.mockReturnValue(idle());
   hooks.usePatchChecklistItem.mockReturnValue(idle());
+  hooks.useStopLoopItem.mockReturnValue(idle());
+  hooks.useResumeLoopItem.mockReturnValue(idle());
+  hooks.useStory.mockReturnValue(ok(undefined));
+  hooks.useReleases.mockReturnValue(ok({ project_id: 'proj_1', releases: [] }));
+  hooks.useShipReport.mockReturnValue(ok(undefined));
 }
 beforeEach(() => vi.clearAllMocks());
 
@@ -120,6 +139,15 @@ describe('forecast', () => {
 });
 
 describe('Board view and Needs you', () => {
+  function renderNeeds(canEdit = true) {
+    return render(
+      <MemoryRouter>
+        <main>
+          <NeedsYou projectId="proj_1" loops={hooks.useLoops().data} canEdit={canEdit} />
+        </main>
+      </MemoryRouter>,
+    );
+  }
   function renderTab(view: string | null, canEdit = true) {
     return render(
       <MemoryRouter>
@@ -129,7 +157,7 @@ describe('Board view and Needs you', () => {
       </MemoryRouter>,
     );
   }
-  it('switches to the board from the tab and reports the view change', async () => {
+  it('switches to Insights from the tab and reports the view change', async () => {
     setup();
     const onChangeView = vi.fn();
     render(
@@ -139,17 +167,21 @@ describe('Board view and Needs you', () => {
         </main>
       </MemoryRouter>,
     );
-    await userEvent.click(screen.getByRole('tab', { name: 'Board' }));
-    expect(onChangeView).toHaveBeenCalledWith('board');
+    await userEvent.click(screen.getByRole('tab', { name: 'Insights' }));
+    expect(onChangeView).toHaveBeenCalledWith('insights');
   });
-  it('renders the board when view=board', () => {
+  it('shows the board on Insights only for workflow loops', () => {
     setup();
-    renderTab('board');
+    const { unmount } = renderTab('insights');
+    expect(screen.queryByRole('region', { name: 'Loop board' })).not.toBeInTheDocument();
+    unmount();
+    setup([{ ...loops()[0], workflow: { template_id: 'wt_1', version: 1 } }]);
+    renderTab('insights');
     expect(screen.getByRole('region', { name: 'Loop board' })).toBeInTheDocument();
   });
   it('lists merge-ready, parked and proposed items', () => {
     setup();
-    renderTab(null);
+    renderNeeds();
     const region = screen.getByRole('region', { name: /Needs you/ });
     expect(within(region).getByRole('link', { name: /Review and merge/ })).toBeInTheDocument();
     expect(within(region).getByRole('button', { name: /Raise limit/ })).toBeInTheDocument();
@@ -161,7 +193,7 @@ describe('Board view and Needs you', () => {
     setup();
     const patch = idle();
     hooks.usePatchChecklistItem.mockReturnValue(patch);
-    renderTab(null);
+    renderNeeds();
     const region = screen.getByRole('region', { name: /Needs you/ });
     await userEvent.click(within(region).getByRole('button', { name: /^Accept/ }));
     expect(patch.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ status: 'active' }));
@@ -170,12 +202,14 @@ describe('Board view and Needs you', () => {
     const l = loops();
     l[0].children = l[0].children.map((c) => ({ ...c, ready: false, needs_human: null }));
     setup(l, checklist().map((i) => ({ ...i, status: 'active' as const })));
-    renderTab(null);
+    renderNeeds();
     expect(screen.queryByRole('region', { name: /Needs you/ })).not.toBeInTheDocument();
   });
   it('has no axe violations on the board', async () => {
     setup();
-    const { container } = renderTab('board');
+    setup([{ ...loops()[0], workflow: { template_id: 'wt_1', version: 1 } }]);
+    const { container } = renderTab('insights');
+    expect(screen.getByRole('region', { name: 'Loop board' })).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
   });
 });

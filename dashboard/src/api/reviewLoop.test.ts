@@ -34,7 +34,7 @@ describe('review loop api writes', () => {
   it('PATCHes a checklist item status and lists them', async () => {
     const f = stub([]);
     const api = createReviewLoopApi('https://x.test', 'k');
-    await api.patchChecklistItem('p', 'lci_1', 'active');
+    await api.patchChecklistItem('p', 'lci_1', { status: 'active' });
     await api.listChecklist('p');
     expect(f.mock.calls[0][0]).toBe('https://x.test/api/v1/projects/p/loop-checklist/lci_1');
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ status: 'active' });

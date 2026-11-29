@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.4] - 2026-11-29
+
+**The Review Loop page is rebuilt so anyone can tell what it is and what to do, and the basic review loop is now in the Community edition.** Migrations 140–142. MCP `start_review_loop` gains `implementer_persona` and per-ticket `existing_ticket_id` (149 tools, unchanged count).
+
+### Added
+- Review Loop page redesign:
+  - **First visit:** what a Review Loop is, how it works and why it can't run up a bill or approve itself, then a three-step setup (repository, trusted reviewer, runner) before the first loop.
+  - **Start a loop:** pick a ticket (or adopt existing tasks), the writer and a trusted reviewer, and a Small, Medium or Large budget in dollars, with tokens in a tooltip and a recommendation from your past loops once there are at least 5.
+  - **Work:** only what needs you, in plain sentences:
+    - out-of-budget loops, with "Add $X and continue" from the last round's cost, or "Stop the loop";
+    - changes ready to merge, with why they can be trusted and the real state of the "SessionFS review loop" check;
+    - writers that are spending without producing a change;
+    - loops in progress, each with a dot trail of its rounds.
+  - **Story:** each change told in plain sentences, with a step strip and the middle steps folded. A person can mark a finding as not a real problem. The public share link uses the same page.
+  - **Insights:**
+    - real problems stopped before merge;
+    - the loop's own writing and reviewing cost per problem and per finished change;
+    - your checklist, where suggested rules can be added or marked not useful, and existing rules reworded (as a new version) or removed, each with Undo.
+- Stop a loop item and undo it: `POST /api/v1/projects/{p}/loops/{loop}/children/{ticket}/stop` and `/resume` (people only). The ticket and branch are kept, the ticket is assigned to the person who stopped it, nothing merges; resuming restores the previous state and assignee when that assignee is still valid. `sfs loop stop|resume`.
+- No-progress warning: an item whose writer has spent a quarter of the token budget (at least 50,000 tokens, or 200,000 without a budget) since its last new commit appears under Needs you and in For You; `POST .../keep-going` (and `DELETE` to undo) silences it until another threshold passes. `sfs loop keep-going [--clear]`.
+- Mark a review finding as not a real problem: `POST/GET/DELETE /api/v1/projects/{p}/tickets/{t}/finding-dismissals`. It changes only the insights counts and the story; merge readiness, verdicts and the merge check are untouched. `sfs loop finding dismiss|undismiss|list`.
+- Checklist: reword an active rule as a new version with history (`PATCH .../loop-checklist/{id}` with `title`/`check_text`, `GET .../revisions`); `POST .../decline` marks a suggestion not useful until reviewers catch it three more times; `POST .../restore` undoes it. `sfs loop checklist reword|decline|restore`.
+- Start a loop on existing tasks (`tickets[].existing_ticket_id`) and name the writer (`implementer_persona`, which must be an active persona different from the reviewer). `sfs loop start --writer PERSONA --task TICKET_ID`.
+- Loop items carry `trail`, `budget_projection`, `no_progress`, `reviewer_persona`, `pull_request`, `merge_check` (the check actually posted for the commit), `stopped_by_you`; the story adds plain `sentence`s, `summary`, `fold_summary` and `merge_check`; loop insights add `budget_recommendation`, `findings_raised`, `findings_dismissed`, `period_tokens` and `period_cost_usd`.
+- `GET /api/v1/projects/{p}/trusted-reviewer-names` lets every project member see which reviewers are trusted (names only).
+
+### Changed
+- Editions: the Community edition now includes the basic review loop (`review_loop` added to its keyless Pro floor). Workflow templates and release tracking (including per-org delivery webhooks) moved to their own Team+ features, `workflow_templates` and `release_tracking`. The hosted cloud and licensed installs are unchanged: review loops stay Team+ there.
+- The Review Loop page has two tabs, Work and Insights; old `?view=board` links open Work and `?view=ship` opens Insights.
+
+### Migrations
+- 140: work-queue item status `stopped` and the stop details.
+- 141: `loop_finding_dismissals`, `loop_checklist_revisions`, and checklist `version`, `effective_since` and decline columns.
+- 142: no-progress acknowledgement columns on work-queue items.
+
 ## [0.33.3] - 2026-11-24
 
 **Large session uploads no longer run the server out of memory, the session helper stops a question at clear limits and says why, and the helper, MCP agents and the CLI can search Jira.** No migrations. One new MCP tool (149).

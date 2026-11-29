@@ -155,6 +155,7 @@ async def _make_run(
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
     created_at: datetime | None = None,
+    status: str = "queued",
 ) -> AgentRun:
     run = AgentRun(
         id=f"run_{uuid.uuid4().hex[:16]}",
@@ -162,6 +163,7 @@ async def _make_run(
         persona_name=persona,
         role=role,
         ticket_id=ticket_id,
+        status=status,
         findings=json.dumps(findings or []),
         result_summary=result_summary,
         occurred_at=occurred_at,
@@ -867,6 +869,13 @@ async def test_outsider_and_other_org_get_404(
     )
     assert resp2.status_code == 404
 
+    # The story endpoint is the same existence oracle: an outsider gets 404.
+    resp3 = await client.get(
+        f"/api/v1/projects/{project.id}/tickets/{ticket.id}/story",
+        headers=_hdrs(outsider_key),
+    )
+    assert resp3.status_code == 404
+
 
 @pytest.mark.asyncio
 async def test_service_key_sees_no_dollars(
@@ -898,6 +907,71 @@ async def test_service_key_sees_no_dollars(
     assert "cost_usd" not in rounds[0]
 
 
+@pytest.mark.asyncio
+async def test_story_sentence_summary_trail_dollar_visibility(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """The story's derived fields follow the dollar rule end to end: the org
+    admin sees cost in the write sentence, the summary and the trail step; a
+    plain member and a service key see the same events with the dollar keys
+    absent (never zero or null)."""
+    admin, admin_key = await _make_user(db_session)
+    org = await _make_org(db_session)
+    await _add_org_member(db_session, org, admin, "admin")
+    project = await _make_project(db_session, admin, org=org)
+    ticket = await _make_ticket(db_session, project, admin)
+
+    await _make_run(
+        db_session,
+        project,
+        ticket_id=ticket.id,
+        role="implementer",
+        status="passed",
+        occurred_at=datetime(2026, 10, 2, 11, 0, tzinfo=timezone.utc),
+        input_tokens=100,
+        cost_basis="reported",
+        cost_usd="0.330000",
+    )
+    await _make_comment(
+        db_session,
+        ticket,
+        admin,
+        content=f"Codex R1 review on {ticket.id}: VERIFIED-CLEAN",
+        author_persona="codex-reviewer",
+        verdict_trusted=True,
+        reviewed_commit="abc1234567",
+        created_at=datetime(2026, 10, 3, 12, 0, tzinfo=timezone.utc),
+    )
+
+    member, member_key = await _make_user(db_session)
+    await _add_org_member(db_session, org, member, "member")
+    _, svc_key = await _make_service_key(db_session, org, admin, scopes=["loops:read"])
+
+    owner = (
+        await client.get(
+            f"/api/v1/projects/{project.id}/tickets/{ticket.id}/story",
+            headers=_hdrs(admin_key),
+        )
+    ).json()
+    run_event = next(e for e in owner["events"] if e["kind"] == "run")
+    assert run_event["sentence"] == "the implementer wrote the first version ($0.33)."
+    assert owner["summary"].endswith("Total cost $0.33.")
+    assert owner["trail"][0]["kind"] == "write"
+    assert owner["trail"][0]["cost_usd"] == "0.330000"
+
+    for key in (member_key, svc_key):
+        body = (
+            await client.get(
+                f"/api/v1/projects/{project.id}/tickets/{ticket.id}/story",
+                headers=_hdrs(key),
+            )
+        ).json()
+        run_event = next(e for e in body["events"] if e["kind"] == "run")
+        assert run_event["sentence"] == "the implementer wrote the first version."
+        assert "Total cost" not in body["summary"]
+        assert "cost_usd" not in body["trail"][0]
+
+
 # ── empty project / ticket ────────────────────────────────────────
 
 
@@ -925,6 +999,7 @@ async def test_empty_project_insights_and_report_zeros(
     assert body["caught_total"] == 0
     assert body["cost_per_accepted_change"] == []
     assert body["learning"] == []
+    assert body["budget_recommendation"] is None  # fewer than 5 finished children
 
 
 # ── no N+1 ────────────────────────────────────────────────────────
@@ -980,4 +1055,113 @@ async def test_rollups_are_bounded_sql_statements(db_engine, db_session: AsyncSe
         event.remove(db_engine.sync_engine, "before_cursor_execute", _capture)
 
     insights_queries = [s for s in captured if "agent_runs" in s]
-    assert len(insights_queries) == 3, insights_queries
+    # caught rollup, cost per change, scoreboard, loop-only period spend.
+    assert len(insights_queries) == 4, insights_queries
+
+
+# ── loop-only spend, story sentences and fields (Review Loop redesign) ──
+
+
+@pytest.mark.asyncio
+async def test_insights_period_spend_counts_only_loop_writing_and_review(
+    db_session: AsyncSession,
+):
+    owner, _key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    loop = await _make_ticket(db_session, project, owner)
+    loop.loop_config = json.dumps({"queue_id": "wq_x", "token_budget": 400000})
+    child = await _make_ticket(db_session, project, owner)
+    child.parent_ticket_id = loop.id
+    loose = await _make_ticket(db_session, project, owner)
+    await db_session.commit()
+    now = datetime.now(timezone.utc)
+    await _make_run(db_session, project, ticket_id=child.id, role="implementer",
+                    cost_usd="0.300000", input_tokens=1000, occurred_at=now)
+    await _make_run(db_session, project, ticket_id=child.id, role="reviewer",
+                    cost_usd="0.100000", input_tokens=500, occurred_at=now)
+    # Not loop spend: a run on a ticket outside any loop, and a helper role.
+    await _make_run(db_session, project, ticket_id=loose.id, role="implementer",
+                    cost_usd="5.000000", input_tokens=9999, occurred_at=now)
+    await _make_run(db_session, project, ticket_id=child.id, role="release",
+                    cost_usd="7.000000", input_tokens=7777, occurred_at=now)
+
+    out = await review_loop.loop_insights(
+        db_session, project_id=project.id,
+        from_dt=now - timedelta(days=1), to_dt=now + timedelta(days=1),
+        show_dollars=True,
+    )
+    assert out["period_tokens"] == 1500
+    assert out["period_cost_usd"] == pytest.approx(0.4)
+
+    hidden = await review_loop.loop_insights(
+        db_session, project_id=project.id,
+        from_dt=now - timedelta(days=1), to_dt=now + timedelta(days=1),
+        show_dollars=False,
+    )
+    assert "period_cost_usd" not in hidden
+    assert hidden["period_tokens"] == 1500
+
+
+@pytest.mark.asyncio
+async def test_story_brief_sentence_finding_index_and_merge_check(
+    db_session: AsyncSession,
+):
+    from sessionfs.server.db.models import MergeCheckPost, PullRequest, TicketPrLink
+
+    owner, _key = await _make_user(db_session)
+    project = await _make_project(db_session, owner)
+    loop = await _make_ticket(db_session, project, owner)
+    loop.loop_config = json.dumps({"queue_id": "wq_y", "cost_budget_usd": 1.1, "token_budget": 400000})
+    child = await _make_ticket(db_session, project, owner)
+    child.parent_ticket_id = loop.id
+    await db_session.commit()
+    await _make_run(
+        db_session, project, ticket_id=child.id, role="reviewer",
+        findings=[{"title": "a", "harm": "money-spent"}, {"title": "b", "harm": "none"}],
+    )
+    sha = "a" * 40
+    pr = PullRequest(
+        id=f"pr_{uuid.uuid4().hex[:12]}", project_id=project.id, provider="github",
+        repo="acme/app", number=14, title="Record usage", state="open", branch="feat/usage", head_sha=sha,
+    )
+    db_session.add(pr)
+    await db_session.flush()
+    db_session.add(TicketPrLink(ticket_id=child.id, pr_id=pr.id, link_source="manual"))
+    db_session.add(MergeCheckPost(
+        project_id=project.id, provider="github", repo="acme/app", head_sha=sha,
+        eval_seq=1, posted_seq=1, posted_state="success",
+    ))
+    await db_session.commit()
+
+    story = await review_loop.ticket_story(
+        db_session, project_id=project.id, ticket=child, show_dollars=True
+    )
+    brief = story["events"][0]
+    assert brief["kind"] == "brief"
+    assert brief["sentence"] == "The Review Loop started on this ticket with a $1.10 budget."
+    findings = [e for e in story["events"] if e["kind"] == "finding"]
+    assert [f["finding_index"] for f in findings] == [0, 1]
+    assert story["merge_check"] == {"state": "success"}
+
+    no_dollars = await review_loop.ticket_story(
+        db_session, project_id=project.id, ticket=child, show_dollars=False
+    )
+    assert no_dollars["events"][0]["sentence"] == (
+        "The Review Loop started on this ticket with a 400,000-token budget."
+    )
+
+
+def test_fold_summary_describes_the_middle_rows():
+    events = [
+        {"kind": "brief", "sentence": "start"},
+        {"kind": "run", "sentence": "deepseek-v4 wrote the first version."},
+        {"kind": "round", "sentence": "r reviewed it and found one problem."},
+        {"kind": "run", "sentence": "deepseek-v4 fixed it in commit abc1234."},
+        {"kind": "round", "sentence": "r reviewed it and found nothing new."},
+        {"kind": "run", "sentence": "deepseek-v4 fixed it in commit 3f9a2c1."},
+        {"kind": "round", "sentence": "r checked commit 3f9a2c1 and found nothing."},
+    ]
+    assert review_loop._fold_summary(events) == (
+        "Then the agent fixed it, the reviewer found nothing new and the agent fixed it."
+    )
+    assert review_loop._fold_summary(events[:5]) is None

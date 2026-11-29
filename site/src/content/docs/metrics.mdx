@@ -75,7 +75,7 @@ Sweep labels: `org-digest`, `ticket-notifications`, `kb-compile`, `jira-sync`, `
 | `sessionfs_agent_runs_total` | counter, **tenant** | `status`: `passed`, `failed`, `errored`, `cancelled`. `role`: `implementer`, `ui-implementer`, `reviewer`, `design-reviewer`, `security-reviewer`, `release`, `grader`, `none` (no role recorded), `other`. One per run reaching a terminal status. |
 | `sessionfs_approval_requests` | gauge, DB-derived, **tenant** | `status`: `pending`, `approved`, `rejected`, `expired`, `superseded`. Take `max()`. |
 | `sessionfs_approval_decision_seconds` | histogram, **tenant** | `decision`: `approved`, `rejected`. Time from the request being raised to the decision that settled it. Buckets from 1 minute to 14 days. |
-| `sessionfs_review_loop_items` | gauge, DB-derived, **tenant** (`project_id`) | `status`: `pending`, `active`, `waiting`, `done`, `failed`, `needs_human` (parked for a person by a budget or round cap). Counts work-queue items whose ticket belongs to a review loop. Take `max()`. |
+| `sessionfs_review_loop_items` | gauge, DB-derived, **tenant** (`project_id`) | `status`: `pending`, `active`, `waiting`, `done`, `failed`, `needs_human` (parked for a person by a budget or round cap), `stopped` (a person stopped it). Counts work-queue items whose ticket belongs to a review loop. Take `max()`. |
 
 ## Limits
 

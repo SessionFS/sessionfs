@@ -19,7 +19,58 @@ SessionFS holds the state of the loop, so it works with any coding agent (Claude
 | Worker that runs out of turns | A continuation run or a handoff |
 | Discoveries | Knowledge base entries (`add_knowledge`) |
 
-Tickets and agent runs are on every plan. Review loops, workflows, releases, merge checks and loop share links need **Team** or **Enterprise**. Registering a trusted reviewer needs an org owner or admin on Team or Enterprise.
+Tickets and agent runs are on every plan. On the hosted cloud and licensed installs, review loops, merge checks and loop share links need **Team** or **Enterprise**. The open-source Community edition includes the basic review loop from v0.33.4 (see [Editions](/self-hosted/#editions)). [Workflow templates](/workflows/) and release tracking (releases, the Ship Report and the per-org delivery webhooks) are Team+ features in every edition. Registering a trusted reviewer needs an org owner or admin.
+
+## The Review Loop page (v0.33.4)
+
+Open a project and choose **Review Loop**. The page is written so that anyone on the team can tell what a loop is doing and what, if anything, it needs from them.
+
+### First visit and setup
+
+Before your first loop the page explains what a Review Loop is (an agent writes the change, a different agent you trust reviews it, and you only merge), how it works, and why it can't run up a bill (every loop has a budget and stops to ask you when it runs out) or approve itself (the reviewer can never be the agent that wrote the code). Then it walks you through three steps:
+
+1. **Connect the repository**, so the loop can see pull requests and mark them ready on GitHub.
+2. **Choose who reviews**: an agent on your [trusted reviewer](#5-register-the-reviewer-and-create-the-queue) list. Every project member can see which reviewers are trusted (names only, `GET /api/v1/projects/{id}/trusted-reviewer-names`).
+3. **Choose where agents run**: on your own machine or your CI, never on SessionFS servers. The page shows the runner command to copy there. The runner program arrives in the next release; until then, run your workers and reviewer as described in the steps below.
+
+When all three are done the page says so and you can start a loop on any ticket.
+
+### Start a loop
+
+**Start a loop** asks for:
+
+- **The ticket.** Search for an open ticket, or adopt existing tasks as the loop's children. A ticket that already has a loop, or is already being worked, can't be adopted.
+- **Who writes it.** The agent (persona) that writes the change on a new branch and opens a pull request.
+- **Who reviews it.** Only reviewers on your trusted list are offered, and never the agent that writes.
+- **A budget.** **Small** (a small fix), **Medium** (most changes) or **Large** (a big or risky change), shown in dollars with the tokens in a tooltip. Once the project has run at least 5 loops, the dialog recommends a size from what they cost. Only an org owner or admin sets a dollar limit; for everyone else the size sets the token budget.
+
+From the CLI, `sfs loop start --writer PERSONA --task TICKET_ID` does the same: `--writer` names the writer (it must be an active persona and different from the reviewer) and each `--task` adopts an existing task. In the API and MCP, pass `implementer_persona` and, per entry in `tickets`, `existing_ticket_id`.
+
+### Work
+
+The **Work** tab shows only what needs you, in plain sentences:
+
+- **Out of budget.** The loop stopped at its limit. **Add $X and continue** raises the budget by what the last round cost, and the agent picks it up on its next run. **Stop the loop** ends it instead.
+- **Ready to merge.** A trusted reviewer found nothing in the change. The card says why it can be trusted and shows the real state of the **SessionFS review loop** check posted for that commit. It stays until the merge lands.
+- **No change yet.** The writer has spent a quarter of the token budget (at least 50,000 tokens, or 200,000 when the loop has no budget) since its last new commit. **Keep going** silences the warning until it spends as much again without a change; **Stop the loop** ends it. The same warning appears in [For You](/for-you/).
+- **In progress.** Loops that are working, each with a dot trail of its review rounds.
+- **Stopped.** A stopped loop keeps its ticket and branch, assigns the ticket to the person who stopped it and never merges anything. **Resume** puts it back in its previous state, with its previous assignee when that assignee is still valid.
+
+Stopping, resuming and keeping going are for people only (service keys are refused): `sfs loop stop|resume LOOP_ID TICKET_ID` and `sfs loop keep-going LOOP_ID TICKET_ID [--clear]`.
+
+### Story
+
+Open any change to read its **story**: what happened, told in plain sentences, with a step strip at the top and the middle steps folded away so the first review and the outcome stay in view. A person who can edit the project can **Mark as not a real problem** on a finding. That changes only the Insights counts and the story; merge readiness, verdicts and the merge check are untouched. `sfs loop finding dismiss TICKET_ID RUN_ID FINDING_INDEX [--reason TEXT]`, `undismiss TICKET_ID DISMISSAL_ID` and `list TICKET_ID` do the same from the CLI. A public [share link](#ship) to a story shows the same page, without dollars, emails or user ids.
+
+### Insights
+
+The **Insights** tab answers whether the loop is worth it:
+
+- **Real problems stopped before merge**, with each one, its file and its fix.
+- **Cost of a finished change**: every writing and review run, divided by the changes a trusted reviewer found nothing in, and the cost per problem caught (dollars only for org owners and admins).
+- **Your checklist**: the rules agents are told and reviewers check. **Add to checklist** accepts a suggested rule, and **Not useful** dismisses it until reviewers catch the same problem three more times. An existing rule can be **reworded** (saved as a new version; runs already under way keep the old wording) or removed. Each change has Undo. From the CLI: `sfs loop checklist reword SLUG [--title TEXT] [--check TEXT]`, `decline SLUG` and `restore SLUG`.
+
+Old `?view=board` links open Work and `?view=ship` links open Insights.
 
 ## 1. Write the brief as a ticket
 
@@ -188,7 +239,7 @@ Pull requests link to tickets from `tk_` ids in their title, body or branch name
 
 To show a result to someone without an account, `sfs loop share story <ticket_id>` or `sfs loop share ship-report <version>` mints a link that shows no dollars, emails or user ids, expires after 7, 30 or 90 days and can be revoked (`sfs loop share list`, `sfs loop share revoke`).
 
-In the dashboard, a **Loop Board** shows one lane per ticket with a ring per review round sized by its harmful findings, a budget forecast, the Ship Reports with image and markdown export, the model scoreboard and where each ticket shipped. A **Needs you** panel collects what is waiting for a person, including proposed checklist items, and a Review loops page under Inbox lists the loops of every project you can see.
+In the dashboard, the [Review Loop page](#the-review-loop-page-v0334) shows what needs you on its Work tab and the model scoreboard and Ship Reports on its Insights tab, and a Review loops page under Inbox lists the loops of every project you can see.
 
 ## Start a loop and set limits (v0.29.2)
 
@@ -200,9 +251,9 @@ sfs loop start "Billing fixes" --reviewer-persona reviewer \
 sfs loop status            # every loop, or pass a loop id for its children
 ```
 
-A loop can carry three limits: a token budget, a dollar budget (set only by org owners and admins) and a cap on review rounds. There is no default round cap. When a limit is reached the item stops and is handed back to a person as needing a human instead of continuing to spend. A person can raise a limit with `sfs loop update` (MCP: `update_review_loop`) or **Raise limit** in the dashboard, or settle the item with `sfs loop close-item` or **Close item**. Closing items is for people only; service keys cannot do it, and the ticket keeps its own status.
+A loop can carry three limits: a token budget, a dollar budget (set only by org owners and admins) and a cap on review rounds. There is no default round cap. When a limit is reached the item stops and is handed back to a person as needing a human instead of continuing to spend. A person can raise a limit with `sfs loop update` (MCP: `update_review_loop`) or **Add $X and continue** in the dashboard, stop it with `sfs loop stop` or **Stop the loop**, or settle the item with `sfs loop close-item`. Closing and stopping items is for people only; service keys cannot do it, and the ticket keeps its own status.
 
-The **review checklist** is a per-project list of traps that every brief carries. Seed it with the generic starters (`sfs loop checklist seed`), propose items by hand, and accept or retire them; new kinds of finding from reviews are proposed automatically. `sfs loop report <ticket_id>` shows each review round's findings by harm, how many were known classes versus new, and what the round cost; `sfs loop insights` rolls that up over a date range. In the dashboard, the project's Work section shows runs, a story of each ticket, and the Checklist panel.
+The **review checklist** is a per-project list of traps that every brief carries. Seed it with the generic starters (`sfs loop checklist seed`), propose items by hand, and accept or retire them; new kinds of finding from reviews are proposed automatically. From v0.33.4 you can reword an active item (`sfs loop checklist reword`, kept as a new version with its history), mark a suggestion not useful (`decline`) and undo that (`restore`). `sfs loop report <ticket_id>` shows each review round's findings by harm, how many were known classes versus new, and what the round cost; `sfs loop insights` rolls that up over a date range. In the dashboard, the Review Loop page shows each change's story and the checklist on its Insights tab.
 
 ## Track spend
 

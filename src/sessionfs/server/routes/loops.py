@@ -22,9 +22,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sessionfs.server.api_contract import StrictRequestModel
 from sessionfs.server.auth.dependencies import (
     AuthContext,
     assert_service_key_can_access_project,
@@ -34,11 +36,15 @@ from sessionfs.server.auth.dependencies import (
 from sessionfs.server.auth.project_access import (
     load_project_for_editor,
     user_can_access_project,
+    user_can_view_spend_dollars,
+    user_is_project_admin,
 )
 from sessionfs.server.db.engine import get_db
 from sessionfs.server.db.timeouts import bound_heavy_reads
 from sessionfs.server.db.models import (
+    AgentRun,
     LoopChecklistItem,
+    LoopFindingDismissal,
     Project,
     Ticket,
     TrustedReviewer,
@@ -50,13 +56,23 @@ from sessionfs.server.db.models import (
 from sessionfs.server.routes.knowledge import _get_project_for_editor
 from sessionfs.server.routes.loop_checklist import _sanitize_text
 from sessionfs.server.routes.tickets import (
+    TicketUpdate,
+    _actor_fields,
     _record_create_events,
     _viewer_sees_emails,
     mask_verdict_reviewer,
 )
 from sessionfs.server.services import ticket_watchers
+from sessionfs.server.services.loop_budget import ImplementerProgress, implementer_progress
 from sessionfs.server.services.loops import load_loops
+from sessionfs.server.services.review_loop import decode_findings
 from sessionfs.server.services.scope_locks import lock_project_scope_authorized
+from sessionfs.server.services.ticket_events import record_ticket_event
+from sessionfs.server.services.ticket_writes import (
+    apply_ticket_update,
+    authorize_ticket_edit,
+    resolve_persona_name,
+)
 from sessionfs.server.tier_gate import UserContext, check_project_feature, get_user_context
 
 router = APIRouter(prefix="/api/v1/projects", tags=["loops"])
@@ -69,21 +85,49 @@ _STOP_ALL_CLEAN = "all_clean"
 # child, or queue item) so ids can't be probed (review checklist #2).
 _LOOP_NOT_FOUND = "Loop not found"
 
+# Stop/resume (Review Loop A1) response messages — plain English, no ids.
+_STOP_MESSAGE = (
+    "Loop stopped. The ticket and the branch are kept, and the ticket is now "
+    "assigned to you. Nothing was merged."
+)
+_RESUME_MESSAGE = "Loop resumed. The ticket is back in its prior state."
+
 
 class LoopTicketSpec(BaseModel):
-    title: str
+    # A brand-new child needs a title; an adopted child is named by
+    # ``existing_ticket_id`` and ignores the title/description/criteria.
+    title: str | None = None
     description: str = ""
     acceptance_criteria: list[str] = []
+    existing_ticket_id: str | None = None
 
     @field_validator("title")
     @classmethod
-    def _title_shape(cls, v: str) -> str:
+    def _title_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         v = v.strip()
         if not v:
-            raise ValueError("title is required")
+            raise ValueError("title is required when existing_ticket_id is not set")
         if len(v) > 200:
             raise ValueError("title must be 200 characters or fewer")
         return v
+
+    @field_validator("existing_ticket_id")
+    @classmethod
+    def _existing_ticket_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        return v or None
+
+    @model_validator(mode="after")
+    def _title_or_existing(self) -> "LoopTicketSpec":
+        if self.existing_ticket_id is None and not (self.title or "").strip():
+            raise ValueError(
+                "title is required when existing_ticket_id is not set"
+            )
+        return self
 
     @field_validator("description")
     @classmethod
@@ -119,6 +163,9 @@ class LoopCreate(BaseModel):
     )
     tickets: list[LoopTicketSpec] = Field(min_length=1, max_length=50)
     reviewer_persona: str
+    # The persona every child is assigned to as its writer (redesign item:
+    # name the writer). Optional — when unset, children are filed unassigned.
+    implementer_persona: str | None = None
     token_budget: StrictInt | None = Field(None, ge=1)
     cost_budget_usd: float | None = Field(None, gt=0)
     # No default — the caller must opt in to capping review rounds.
@@ -132,6 +179,18 @@ class LoopCreate(BaseModel):
             raise ValueError("reviewer_persona is required")
         if len(v) > 50:
             raise ValueError("reviewer_persona must be 50 characters or fewer")
+        return v
+
+    @field_validator("implementer_persona")
+    @classmethod
+    def _implementer_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if len(v) > 50:
+            raise ValueError("implementer_persona must be 50 characters or fewer")
         return v
 
     @field_validator("title")
@@ -352,23 +411,169 @@ async def _load_loop_ticket(db: AsyncSession, project_id: str, ticket_id: str) -
 
 @dataclass
 class LoopChildSpec:
-    """One child task of a new loop: its title, rendered brief and criteria."""
+    """One child task of a new loop: its title, rendered brief and criteria.
+
+    When ``existing_ticket_id`` is set, the task already exists and is adopted
+    as the child instead of being created; ``title``/``brief_markdown``/
+    ``acceptance_criteria`` are then ignored.
+    """
 
     title: str
     brief_markdown: str
     acceptance_criteria: list[str] = field(default_factory=list)
     assigned_to: str | None = None
+    existing_ticket_id: str | None = None
+
+
+async def _load_adoptable_child(
+    db: AsyncSession,
+    *,
+    project: Project,
+    ticket_id: str,
+    auth: AuthContext,
+) -> Ticket:
+    """Load and validate a task for adoption as a loop child.
+
+    Every refusal is a plain 422 that never names another ticket, so a probe
+    cannot tell a missing ticket from a wrong-project ticket from one the
+    caller may not touch. A ticket must be a task, not done or cancelled, not
+    already a child of a loop, not already in an open work queue, and one the
+    caller can edit.
+    """
+    ticket = (
+        await db.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id,
+                Ticket.project_id == project.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(422, "Ticket not found")
+
+    if ticket.kind != "task":
+        raise HTTPException(422, "Only a task can be adopted into a review loop.")
+    if ticket.status in ("done", "cancelled"):
+        raise HTTPException(422, "A done or cancelled ticket cannot be adopted.")
+    if ticket.parent_ticket_id is not None:
+        parent_is_loop = (
+            await db.execute(
+                select(Ticket.loop_config).where(
+                    Ticket.id == ticket.parent_ticket_id
+                )
+            )
+        ).scalar_one_or_none()
+        if parent_is_loop:
+            raise HTTPException(
+                422, "A ticket already in a review loop cannot be adopted."
+            )
+    open_item = (
+        await db.execute(
+            select(WorkQueueItem.id)
+            .where(
+                WorkQueueItem.ticket_id == ticket.id,
+                WorkQueueItem.item_status.in_(
+                    ("pending", "active", "waiting", "needs_human", "stopped")
+                ),
+            )
+            .limit(1)
+        )
+    ).first()
+    if open_item is not None:
+        raise HTTPException(422, "A ticket already being worked cannot be adopted.")
+
+    # A user key must be allowed to edit the ticket it adopts (creator or
+    # admin, since changing the parent is not an assignee-only change); a
+    # service key's scope and boundary are the authority. Both are 422 here,
+    # so "not yours" and "does not exist" stay indistinguishable.
+    if auth.key_kind != "service":
+        try:
+            await authorize_ticket_edit(
+                db, ticket=ticket, project=project, user_id=auth.user.id, fields=None
+            )
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise HTTPException(
+                    422, "You can only adopt a ticket you created or administer."
+                )
+            raise
+    return ticket
+
+
+async def _adopt_child_ticket(
+    db: AsyncSession,
+    *,
+    child: Ticket,
+    parent: Ticket,
+    implementer: str | None,
+    auth: AuthContext,
+) -> None:
+    """Make an existing task a child of the loop and assign its writer.
+
+    The parent swap is a rowcount-guarded UPDATE (checklist #11) so a lost
+    race refuses the whole start (all-or-nothing). The writer assignment is a
+    plain field set plus the usual ``assigned`` timeline event (the ticket
+    already exists, so there is no create event to carry it).
+    """
+    old_parent = child.parent_ticket_id
+    parent_clause = (
+        Ticket.parent_ticket_id.is_(None)
+        if old_parent is None
+        else Ticket.parent_ticket_id == old_parent
+    )
+    result = await db.execute(
+        update(Ticket)
+        .where(Ticket.id == child.id, parent_clause)
+        .values(parent_ticket_id=parent.id)
+        .execution_options(synchronize_session="fetch")
+    )
+    if result.rowcount != 1:
+        raise HTTPException(
+            422, "The ticket changed while the loop was starting; try again."
+        )
+
+    actor = _actor_fields(
+        key_kind=auth.key_kind,
+        user_id=auth.user.id,
+        service_key_name=auth.service_key_name,
+    )
+    await record_ticket_event(
+        db,
+        child,
+        "loop_child_adopted",
+        field="parent_ticket_id",
+        before=old_parent,
+        after=parent.id,
+        **actor,
+    )
+    if implementer is not None and child.assigned_to != implementer:
+        before = child.assigned_to
+        # One assignee at a time: the writer persona replaces any person or
+        # contact the task was assigned to.
+        child.assigned_to = implementer
+        child.assigned_user_id = None
+        child.assigned_contact_id = None
+        await record_ticket_event(
+            db,
+            child,
+            "assigned",
+            field="assigned_to",
+            before={"persona": before} if before else None,
+            after={"persona": implementer},
+            **actor,
+        )
 
 
 async def create_loop_records(
     db: AsyncSession,
     *,
-    project_id: str,
+    project: Project,
     auth: AuthContext,
     from_ticket_id: str | None,
     title: str,
     description: str,
     reviewer_persona: str,
+    implementer_persona: str | None,
     loop_extra: dict[str, Any],
     build_children: Callable[[Ticket], list[LoopChildSpec]],
 ) -> tuple[Ticket, list[Ticket], WorkQueue]:
@@ -378,11 +583,13 @@ async def create_loop_records(
     already authorized the write, taken the project scope lock and
     sanitized ``title``/``description``; this flushes but never commits so
     the caller can add rows in the same transaction. ``loop_extra`` is merged
-    into ``loop_config`` (budgets, ``workflow``). Raises 404/422/409 like the
-    route (unknown ticket, not an issue, already a loop).
+    into ``loop_config`` (budgets, ``workflow``). ``implementer_persona`` is
+    the resolved writer assigned to every new or adopted child (None leaves
+    children unassigned). Raises 404/422/409 like the route (unknown ticket,
+    not an issue, already a loop).
     """
     if from_ticket_id is not None:
-        parent = await _load_loop_ticket(db, project_id, from_ticket_id)
+        parent = await _load_loop_ticket(db, project.id, from_ticket_id)
         if parent.kind != "issue":
             raise HTTPException(
                 422,
@@ -399,7 +606,7 @@ async def create_loop_records(
             )
         parent = Ticket(
             id=f"tk_{uuid.uuid4().hex[:16]}",
-            project_id=project_id,
+            project_id=project.id,
             title=title.strip(),
             description=description,
             priority="medium",
@@ -444,12 +651,29 @@ async def create_loop_records(
         )
 
     # Child tasks (one per spec, in order). Specs are built after the parent
-    # is resolved so a caller can render briefs from it.
+    # is resolved so a caller can render briefs from it. A spec with an
+    # ``existing_ticket_id`` adopts that task instead of creating one.
     children: list[Ticket] = []
     for spec in build_children(parent):
+        if spec.existing_ticket_id is not None:
+            child = await _load_adoptable_child(
+                db,
+                project=project,
+                ticket_id=spec.existing_ticket_id,
+                auth=auth,
+            )
+            await _adopt_child_ticket(
+                db,
+                child=child,
+                parent=parent,
+                implementer=implementer_persona,
+                auth=auth,
+            )
+            children.append(child)
+            continue
         child = Ticket(
             id=f"tk_{uuid.uuid4().hex[:16]}",
-            project_id=project_id,
+            project_id=project.id,
             title=spec.title,
             description=spec.brief_markdown,
             priority="medium",
@@ -481,7 +705,7 @@ async def create_loop_records(
     # Reuses the queue_id recorded in loop_config at claim time.
     queue = WorkQueue(
         id=queue_id,
-        project_id=project_id,
+        project_id=project.id,
         name=f"Review loop {parent.id}",
         mode="review_until_clean",
         assigned_persona=reviewer_persona,
@@ -548,25 +772,54 @@ async def start_review_loop(
     body.title = _sanitize_text(body.title)
     body.description = _sanitize_text(body.description)
 
+    # Name the writer (redesign item): resolve the implementer to an active
+    # persona, and refuse a writer that is the same persona as the reviewer.
+    implementer: str | None = None
+    if body.implementer_persona:
+        from sessionfs.server.services.personas import visible_persona_org_id_for_auth
+
+        org_id = await visible_persona_org_id_for_auth(db, project, auth)
+        implementer = await resolve_persona_name(
+            db, project.id, body.implementer_persona, org_id=org_id
+        )
+        if implementer is None:
+            raise HTTPException(
+                422,
+                {
+                    "error": "implementer_not_found",
+                    "message": "The writer persona is not active in this project.",
+                },
+            )
+        if implementer.lower() == body.reviewer_persona.lower():
+            raise HTTPException(
+                422,
+                {
+                    "error": "same_agent",
+                    "message": "The writer and the reviewer must be different agents.",
+                },
+            )
+
     checklist_items = await _active_checklist_items(db, project_id)
 
     def _children(_parent: Ticket) -> list[LoopChildSpec]:
         specs: list[LoopChildSpec] = []
         for spec in body.tickets:
-            spec.title = _sanitize_text(spec.title)
+            spec.title = _sanitize_text(spec.title or "")
             spec.description = _sanitize_text(spec.description)
             spec.acceptance_criteria = [
                 _sanitize_text(c) for c in spec.acceptance_criteria
             ]
             specs.append(
                 LoopChildSpec(
-                    title=spec.title,
+                    title=spec.title or "",
                     brief_markdown=_render_brief(
                         description=spec.description,
                         acceptance_criteria=spec.acceptance_criteria,
                         checklist_items=checklist_items,
                     ),
                     acceptance_criteria=spec.acceptance_criteria,
+                    assigned_to=implementer,
+                    existing_ticket_id=spec.existing_ticket_id,
                 )
             )
         return specs
@@ -580,12 +833,13 @@ async def start_review_loop(
         budgets["max_review_rounds"] = body.max_review_rounds
     parent, children, queue = await create_loop_records(
         db,
-        project_id=project_id,
+        project=project,
         auth=auth,
         from_ticket_id=body.from_ticket_id,
         title=body.title,
         description=body.description,
         reviewer_persona=body.reviewer_persona,
+        implementer_persona=implementer,
         loop_extra=budgets,
         build_children=_children,
     )
@@ -631,6 +885,19 @@ async def _show_policy_names(db: AsyncSession, auth: AuthContext, project: Proje
     return await is_active_org_member(db, project.org_id, auth.user.id)
 
 
+async def _show_flags_for_user(
+    db: AsyncSession, user: User, project: Project
+) -> tuple[bool, bool]:
+    """Dollar and policy-name visibility for a user-key loop write response
+    (mirrors ``_show_dollars`` / ``_show_policy_names`` without an
+    ``AuthContext`` — the stop/resume routes admit only people)."""
+    from sessionfs.server.services.approvals import is_active_org_member
+
+    show_dollars = await user_can_view_spend_dollars(db, user.id, project)
+    show_policy_names = await is_active_org_member(db, project.org_id, user.id)
+    return show_dollars, show_policy_names
+
+
 async def _mask_reviewers(
     db: AsyncSession, auth: AuthContext, project: Project, loops: list[dict]
 ) -> list[dict]:
@@ -651,6 +918,12 @@ async def _show_dollars(db: AsyncSession, auth: AuthContext, project: Project) -
     from sessionfs.server.auth.project_access import user_can_view_spend_dollars
 
     return await user_can_view_spend_dollars(db, auth.user.id, project)
+
+
+def _viewer_user_id(auth: AuthContext) -> str | None:
+    """The authenticated user id for ``stopped_by_you``, or None for a service
+    key (whose ``auth.user`` is the minter, never a viewer)."""
+    return auth.user.id if auth.key_kind == "user" else None
 
 
 def _fold_project_miss(exc: HTTPException) -> HTTPException:
@@ -724,6 +997,7 @@ async def list_loops(
     result = await load_loops(
         db, loop_tickets=list(loops), show_dollars=await _show_dollars(db, auth, project),
         show_policy_names=await _show_policy_names(db, auth, project),
+        viewer_user_id=_viewer_user_id(auth),
     )
     return await _mask_reviewers(db, auth, project, result)
 
@@ -754,8 +1028,56 @@ async def get_loop(
     results = await load_loops(
         db, loop_tickets=[loop], show_dollars=await _show_dollars(db, auth, project),
         show_policy_names=await _show_policy_names(db, auth, project),
+        viewer_user_id=_viewer_user_id(auth),
     )
     return (await _mask_reviewers(db, auth, project, results))[0]
+
+
+@router.get("/{project_id}/trusted-reviewer-names")
+async def list_trusted_reviewer_names(
+    project_id: str,
+    auth: AuthContext = Depends(require_scope("loops:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """The active trusted-reviewer persona names for a project (Review Loop C2).
+
+    Same visibility as ``list_loops`` — a byte-identical 404 for an unknown or
+    unreadable project, and service keys need ``loops:read`` — but with no plan
+    gate: every project member may read these names. Project-scoped rows win
+    over org-scoped rows with the same name; results are sorted by name.
+    """
+    project = await _readable_project(project_id, db, auth)
+
+    scope_clause = or_(
+        TrustedReviewer.project_id == project.id,
+        and_(
+            TrustedReviewer.project_id.is_(None),
+            TrustedReviewer.org_id == project.org_id,
+        )
+        if project.org_id is not None
+        else False,
+    )
+    rows = (
+        await db.execute(
+            select(TrustedReviewer)
+            .where(
+                TrustedReviewer.is_active.is_(True),
+                TrustedReviewer.revoked_at.is_(None),
+                scope_clause,
+            )
+        )
+    ).scalars().all()
+
+    # De-duplicate with project scope winning over org scope.
+    scope_by_name: dict[str, str] = {}
+    for row in rows:
+        scope = "project" if row.project_id is not None else "org"
+        if row.reviewer_persona not in scope_by_name or scope == "project":
+            scope_by_name[row.reviewer_persona] = scope
+    return [
+        {"persona": name, "scope": scope_by_name[name]}
+        for name in sorted(scope_by_name)
+    ]
 
 
 async def _load_loop_for_editor(
@@ -828,6 +1150,7 @@ async def update_loop(
     results = await load_loops(
         db, loop_tickets=[loop], show_dollars=await _show_dollars(db, auth, project),
         show_policy_names=await _show_policy_names(db, auth, project),
+        viewer_user_id=_viewer_user_id(auth),
     )
     return (await _mask_reviewers(db, auth, project, results))[0]
 
@@ -927,3 +1250,816 @@ async def close_loop_item(
         "item_status": "done",
         "closed_by": {"kind": "user", "user_id": user.id},
     }
+
+
+def _parse_assignee(raw: str | None) -> dict[str, Any]:
+    """The ``stop_prior_assignee`` JSON, tolerant of a missing/malformed value."""
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+async def _loop_child_and_item(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    loop: Ticket,
+    queue_id: str,
+    ticket_id: str,
+) -> tuple[Ticket, WorkQueueItem]:
+    """Resolve a loop child and its queue item for a stop/resume write.
+
+    Every miss — unknown child or missing queue item — is the loop routes'
+    single 404 body (checklist #2), resolved before any plan gate.
+    """
+    child = (
+        await db.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id,
+                Ticket.project_id == project_id,
+                Ticket.parent_ticket_id == loop.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if child is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    item = (
+        await db.execute(
+            select(WorkQueueItem).where(
+                WorkQueueItem.work_queue_id == queue_id,
+                WorkQueueItem.ticket_id == ticket_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    return child, item
+
+
+async def _loop_child_response(
+    db: AsyncSession,
+    *,
+    project: Project,
+    user: User,
+    loop: Ticket,
+    ticket_id: str,
+) -> dict:
+    """The updated child in the loop-detail shape for a stop/resume response."""
+    show_dollars, show_policy_names = await _show_flags_for_user(db, user, project)
+    results = await load_loops(
+        db,
+        loop_tickets=[loop],
+        show_dollars=show_dollars,
+        show_policy_names=show_policy_names,
+        viewer_user_id=user.id,
+    )
+    return next(c for c in results[0]["children"] if c["ticket_id"] == ticket_id)
+
+
+@router.post("/{project_id}/loops/{loop_id}/children/{ticket_id}/stop")
+async def stop_loop_item(
+    project_id: str,
+    loop_id: str,
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Park one loop child as ``stopped`` and hand its ticket to the stopper.
+
+    People only — service keys get the standard 403 from ``get_current_user``
+    before any side effect. The queue cursor moves to ``stopped`` so the loop
+    stops working the child, the ticket is reassigned to the person who
+    stopped it through the normal assignment path (persona XOR person XOR
+    contact, watchers, ticket events and For You), and any open worker lease
+    is dropped so a late finish is refused. ``Ticket.status`` is never
+    changed; git and the pull request are never touched. Only a pending,
+    active, waiting, needs_human or failed item can be stopped; done or
+    already-stopped is a 409.
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    # Resolve every level of visibility (loop, child, queue item) before the
+    # plan gate (checklist #2): a gated project still 404s on a missing loop,
+    # child, or queue item instead of leaking its plan.
+    loop = await _load_loop_for_editor(db, project_id, loop_id)
+    config = _load_loop_config(loop.loop_config)
+    queue_id = config.get("queue_id")
+    if not queue_id:
+        raise HTTPException(409, "Loop has no work queue")
+    child, item = await _loop_child_and_item(
+        db, project_id=project_id, loop=loop, queue_id=queue_id, ticket_id=ticket_id
+    )
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    # Scope lock, then re-read and re-authorize under it (checklist #1): the
+    # editor standing and the item's live status are re-evaluated after any
+    # concurrent transfer / stop waited for the lock.
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+    await db.refresh(child)
+    await db.refresh(item)
+    if child.project_id != project_id:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    prior_status = item.item_status
+    prior_assignee = {
+        "persona": child.assigned_to,
+        "user_id": child.assigned_user_id,
+        "contact_id": child.assigned_contact_id,
+    }
+    now = datetime.now(timezone.utc)
+    # Guarded settle (checklist #11): the UPDATE only lands while the item is
+    # still in a stoppable status, so two concurrent stops cannot both win,
+    # and done / already-stopped is refused atomically.
+    result = await db.execute(
+        update(WorkQueueItem)
+        .where(
+            WorkQueueItem.id == item.id,
+            WorkQueueItem.item_status.in_(
+                ("pending", "active", "waiting", "needs_human", "failed")
+            ),
+        )
+        .values(
+            item_status="stopped",
+            stopped_at=now,
+            stopped_by_user_id=user.id,
+            stop_prior_status=prior_status,
+            stop_prior_assignee=json.dumps(prior_assignee),
+            # A dead lease is never revived: drop any open directive/run so a
+            # running worker's late finish is refused (directive_mismatch).
+            open_directive_id=None,
+            open_directive_run_id=None,
+            last_agent_run_id=None,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        raise HTTPException(
+            409, "This loop item is already done or stopped, so it cannot be stopped."
+        )
+
+    await record_ticket_event(
+        db,
+        child,
+        "loop_child_stopped",
+        field="item_status",
+        before=prior_status,
+        after="stopped",
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    # Reassign to the stopper through the normal assignment path (watchers,
+    # events, For You). The caller is already editor-gated, so the assignee-
+    # only edit is allowed; a no-op when the ticket is already theirs.
+    await authorize_ticket_edit(
+        db, ticket=child, project=project, user_id=user.id, fields=("assigned_user_id",)
+    )
+    await apply_ticket_update(
+        db,
+        project=project,
+        ticket=child,
+        user_id=user.id,
+        ctx=ctx,
+        body=TicketUpdate(assigned_user_id=user.id),
+    )
+
+    await db.commit()
+
+    child_out = await _loop_child_response(
+        db, project=project, user=user, loop=loop, ticket_id=ticket_id
+    )
+    return {**child_out, "message": _STOP_MESSAGE}
+
+
+@router.post("/{project_id}/loops/{loop_id}/children/{ticket_id}/resume")
+async def resume_loop_item(
+    project_id: str,
+    loop_id: str,
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Resume a ``stopped`` loop child (undo a stop).
+
+    People only. The queue cursor returns to its prior state — ``needs_human``
+    and ``failed`` come back as they were; ``pending``, ``active`` and
+    ``waiting`` come back as ``pending`` (a dead lease is never revived). The
+    prior assignee is restored only while the ticket is still assigned to the
+    person who stopped it; otherwise the current assignee is kept. Only a
+    currently-``stopped`` item can be resumed.
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    loop = await _load_loop_for_editor(db, project_id, loop_id)
+    config = _load_loop_config(loop.loop_config)
+    queue_id = config.get("queue_id")
+    if not queue_id:
+        raise HTTPException(409, "Loop has no work queue")
+    child, item = await _loop_child_and_item(
+        db, project_id=project_id, loop=loop, queue_id=queue_id, ticket_id=ticket_id
+    )
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+    await db.refresh(child)
+    await db.refresh(item)
+    if child.project_id != project_id:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    # Capture the stop provenance before the guarded UPDATE clears it.
+    stopped_by = item.stopped_by_user_id
+    prior_status = item.stop_prior_status
+    prior_assignee_raw = item.stop_prior_assignee
+    restored_status = (
+        prior_status if prior_status in ("needs_human", "failed") else "pending"
+    )
+
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        update(WorkQueueItem)
+        .where(
+            WorkQueueItem.id == item.id,
+            WorkQueueItem.item_status == "stopped",
+        )
+        .values(
+            item_status=restored_status,
+            stopped_at=None,
+            stopped_by_user_id=None,
+            stop_prior_status=None,
+            stop_prior_assignee=None,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        raise HTTPException(
+            409, "This loop item is not stopped, so it cannot be resumed."
+        )
+
+    await record_ticket_event(
+        db,
+        child,
+        "loop_child_resumed",
+        field="item_status",
+        before="stopped",
+        after=restored_status,
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    # Restore the prior assignee only while the ticket is still assigned to
+    # the person who stopped it (a reassign since the stop wins).
+    if stopped_by is not None and child.assigned_user_id == stopped_by:
+        prior = _parse_assignee(prior_assignee_raw)
+        before_assignee = {
+            "persona": child.assigned_to,
+            "user_id": child.assigned_user_id,
+            "contact_id": child.assigned_contact_id,
+        }
+        after_assignee = {
+            "persona": prior.get("persona"),
+            "user_id": prior.get("user_id"),
+            "contact_id": prior.get("contact_id"),
+        }
+        if before_assignee != after_assignee:
+            # Through the normal assignment path, so eligibility (a deleted
+            # persona, a person who left, a merged contact) is re-checked and
+            # watchers/events fire. If the prior assignee is no longer valid,
+            # the current assignee (the stopper) is kept.
+            restore: TicketUpdate | None
+            if after_assignee["persona"]:
+                # The plain ticket update accepts any persona name; handing
+                # the ticket back to a persona that no longer exists would
+                # strand it, so only an active persona is restored.
+                from sessionfs.server.services.personas import visible_persona_org_id
+
+                live = await resolve_persona_name(
+                    db,
+                    project_id,
+                    after_assignee["persona"],
+                    org_id=await visible_persona_org_id(db, project, user_id=user.id),
+                )
+                restore = TicketUpdate(assigned_to=live) if live else None
+            elif after_assignee["user_id"]:
+                restore = TicketUpdate(assigned_user_id=after_assignee["user_id"])
+            elif after_assignee["contact_id"]:
+                restore = TicketUpdate(assigned_contact_id=after_assignee["contact_id"])
+            else:
+                restore = TicketUpdate(assigned_user_id=None)
+            if restore is not None:
+                try:
+                    async with db.begin_nested():
+                        await authorize_ticket_edit(
+                            db,
+                            ticket=child,
+                            project=project,
+                            user_id=user.id,
+                            fields=tuple(restore.model_fields_set),
+                        )
+                        await apply_ticket_update(
+                            db,
+                            project=project,
+                            ticket=child,
+                            user_id=user.id,
+                            ctx=ctx,
+                            body=restore,
+                        )
+                except HTTPException:
+                    await db.refresh(child)
+
+    await db.commit()
+
+    child_out = await _loop_child_response(
+        db, project=project, user=user, loop=loop, ticket_id=ticket_id
+    )
+    return {**child_out, "message": _RESUME_MESSAGE}
+
+
+async def _loop_child_progress(
+    db: AsyncSession, ticket_id: str
+) -> ImplementerProgress:
+    """The child's no-progress position from its implementer runs."""
+    runs = (
+        await db.execute(
+            select(AgentRun)
+            .where(AgentRun.ticket_id == ticket_id)
+            .order_by(
+                func.coalesce(AgentRun.occurred_at, AgentRun.created_at),
+                AgentRun.id,
+            )
+        )
+    ).scalars().all()
+    return implementer_progress(runs)
+
+
+@router.post("/{project_id}/loops/{loop_id}/children/{ticket_id}/keep-going")
+async def keep_going_loop_item(
+    project_id: str,
+    loop_id: str,
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Acknowledge a child's no-progress warning (people only).
+
+    Records the current "tokens since the last change" and that change's head
+    so the warning stays quiet while the writer is still working toward the
+    same head, and only returns once tokens since that change pass the ack
+    value plus the threshold. A guarded UPDATE (checklist #11) on the queue
+    item; the ticket and branch are never touched.
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    loop = await _load_loop_for_editor(db, project_id, loop_id)
+    config = _load_loop_config(loop.loop_config)
+    queue_id = config.get("queue_id")
+    if not queue_id:
+        raise HTTPException(409, "Loop has no work queue")
+    child, item = await _loop_child_and_item(
+        db, project_id=project_id, loop=loop, queue_id=queue_id, ticket_id=ticket_id
+    )
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+    await db.refresh(child)
+    await db.refresh(item)
+    if child.project_id != project_id:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    progress = await _loop_child_progress(db, ticket_id)
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        update(WorkQueueItem)
+        .where(WorkQueueItem.id == item.id)
+        .values(
+            progress_ack_tokens=progress.tokens_since_change,
+            progress_ack_head_sha=progress.last_change_head_sha,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    await record_ticket_event(
+        db,
+        child,
+        "loop_keep_going",
+        field="no_progress",
+        after={"acknowledged": True},
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    await db.commit()
+    return {
+        "ticket_id": ticket_id,
+        "loop_id": loop.id,
+        "progress_ack_tokens": progress.tokens_since_change,
+        "progress_ack_head_sha": progress.last_change_head_sha,
+    }
+
+
+@router.delete("/{project_id}/loops/{loop_id}/children/{ticket_id}/keep-going")
+async def unkeep_going_loop_item(
+    project_id: str,
+    loop_id: str,
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Clear a no-progress acknowledgement (people only).
+
+    The warning becomes eligible again the moment tokens since the last
+    change are at or past the threshold.
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    loop = await _load_loop_for_editor(db, project_id, loop_id)
+    config = _load_loop_config(loop.loop_config)
+    queue_id = config.get("queue_id")
+    if not queue_id:
+        raise HTTPException(409, "Loop has no work queue")
+    child, item = await _loop_child_and_item(
+        db, project_id=project_id, loop=loop, queue_id=queue_id, ticket_id=ticket_id
+    )
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+    await db.refresh(child)
+    await db.refresh(item)
+    if child.project_id != project_id:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        update(WorkQueueItem)
+        .where(WorkQueueItem.id == item.id)
+        .values(
+            progress_ack_tokens=None,
+            progress_ack_head_sha=None,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    await record_ticket_event(
+        db,
+        child,
+        "loop_keep_going_cleared",
+        field="no_progress",
+        after={"acknowledged": False},
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    await db.commit()
+    return {
+        "ticket_id": ticket_id,
+        "loop_id": loop.id,
+        "progress_ack_tokens": None,
+        "progress_ack_head_sha": None,
+    }
+
+
+# ── Finding dismissals (Review Loop A2) ─────────────────────────────
+
+
+_REVIEWER_ROLES = ("reviewer", "design-reviewer", "security-reviewer")
+_MAX_FINDING_TITLE = 200
+_MAX_FINDING_REASON = 500
+
+
+class FindingDismissalBody(StrictRequestModel):
+    run_id: str
+    finding_index: StrictInt = Field(ge=0)
+    reason: str | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_shape(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if len(v) > _MAX_FINDING_REASON:
+            raise ValueError(f"reason must be {_MAX_FINDING_REASON} characters or fewer")
+        return v
+
+
+def _dismissal_iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _dismissal_to_dict(d: LoopFindingDismissal) -> dict[str, Any]:
+    return {
+        "id": d.id,
+        "project_id": d.project_id,
+        "ticket_id": d.ticket_id,
+        "run_id": d.run_id,
+        "finding_index": d.finding_index,
+        "finding_title": d.finding_title,
+        "reason": d.reason,
+        "dismissed_by_user_id": d.dismissed_by_user_id,
+        "created_at": _dismissal_iso(d.created_at),
+    }
+
+
+async def _dismissal_run(
+    db: AsyncSession, *, project_id: str, ticket_id: str, run_id: str
+) -> tuple[Ticket, AgentRun]:
+    """Resolve a ticket and its reviewer run for a finding-dismissal write.
+
+    Every miss — unknown ticket, unknown run, or a run that is not a reviewer
+    run on that ticket in that project — is the loop routes' single 404 body
+    (checklist #2), resolved before any plan gate.
+    """
+    ticket = (
+        await db.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id, Ticket.project_id == project_id
+            )
+        )
+    ).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    run = (
+        await db.execute(
+            select(AgentRun).where(
+                AgentRun.id == run_id,
+                AgentRun.project_id == project_id,
+                AgentRun.ticket_id == ticket_id,
+                AgentRun.role.in_(_REVIEWER_ROLES),
+            )
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    return ticket, run
+
+
+async def _existing_dismissal(
+    db: AsyncSession, run_id: str, finding_index: int
+) -> LoopFindingDismissal | None:
+    return (
+        await db.execute(
+            select(LoopFindingDismissal).where(
+                LoopFindingDismissal.run_id == run_id,
+                LoopFindingDismissal.finding_index == finding_index,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+@router.post("/{project_id}/tickets/{ticket_id}/finding-dismissals")
+async def dismiss_finding(
+    project_id: str,
+    ticket_id: str,
+    body: FindingDismissalBody,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Dismiss one review finding as not a real problem (people only).
+
+    A dismissal only feeds counts — it never changes merge readiness, verdict
+    trust, review state, the merge check or loop state. Repeating the same
+    ``(run_id, finding_index)`` returns the existing row (idempotent, 200).
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    # Resolve ticket, run and finding index before the plan gate (checklist
+    # #2): a gated project still 404s on a missing ticket/run/finding.
+    ticket, run = await _dismissal_run(
+        db, project_id=project_id, ticket_id=ticket_id, run_id=body.run_id
+    )
+    findings = decode_findings(run.findings)
+    if not 0 <= body.finding_index < len(findings):
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+    finding = findings[body.finding_index]
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    # Scope lock, then the idempotent insert under it (checklist #1). A repeat
+    # dismiss re-reads the existing row instead of double-writing; the unique
+    # (run_id, finding_index) constraint is the last-resort guard.
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+
+    existing = await _existing_dismissal(db, body.run_id, body.finding_index)
+    if existing is not None:
+        return _dismissal_to_dict(existing)
+
+    title = _sanitize_text(
+        str(finding.get("title") or finding.get("text") or "")
+    )[:_MAX_FINDING_TITLE]
+    reason = (
+        _sanitize_text(body.reason)[:_MAX_FINDING_REASON] if body.reason else None
+    )
+
+    dismissal = LoopFindingDismissal(
+        id=f"lfd_{uuid.uuid4().hex[:16]}",
+        project_id=project.id,
+        ticket_id=ticket_id,
+        run_id=body.run_id,
+        finding_index=body.finding_index,
+        finding_title=title,
+        reason=reason,
+        dismissed_by_user_id=user.id,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(dismissal)
+            await db.flush()
+    except IntegrityError:
+        # A concurrent dismiss won the unique key; return its row (idempotent).
+        existing = await _existing_dismissal(db, body.run_id, body.finding_index)
+        if existing is not None:
+            return _dismissal_to_dict(existing)
+        raise
+
+    await record_ticket_event(
+        db,
+        ticket,
+        "finding_dismissed",
+        field="finding",
+        after={
+            "run_id": body.run_id,
+            "finding_index": body.finding_index,
+            "title": title,
+        },
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    await db.commit()
+    await db.refresh(dismissal)
+    return _dismissal_to_dict(dismissal)
+
+
+@router.delete(
+    "/{project_id}/tickets/{ticket_id}/finding-dismissals/{dismissal_id}"
+)
+async def undismiss_finding(
+    project_id: str,
+    ticket_id: str,
+    dismissal_id: str,
+    user: User = Depends(get_current_user),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Undo a finding dismissal (people only).
+
+    Only the person who dismissed it, or a project admin, may undo it.
+    """
+    try:
+        project = await load_project_for_editor(project_id, db, user.id)
+    except HTTPException as exc:
+        raise _fold_project_miss(exc)
+
+    ticket = (
+        await db.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id, Ticket.project_id == project_id
+            )
+        )
+    ).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    dismissal = (
+        await db.execute(
+            select(LoopFindingDismissal).where(
+                LoopFindingDismissal.id == dismissal_id,
+                LoopFindingDismissal.project_id == project_id,
+                LoopFindingDismissal.ticket_id == ticket_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if dismissal is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    await lock_project_scope_authorized(
+        db, project, user_id=user.id, ctx=ctx, feature="review_loop", edit=True
+    )
+
+    # Re-read under the lock, then authorize (checklist #1).
+    dismissal = (
+        await db.execute(
+            select(LoopFindingDismissal).where(
+                LoopFindingDismissal.id == dismissal_id
+            )
+        )
+    ).scalar_one_or_none()
+    if dismissal is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    if (
+        dismissal.dismissed_by_user_id != user.id
+        and not await user_is_project_admin(db, user.id, project)
+    ):
+        raise HTTPException(
+            403,
+            "Only the person who dismissed this finding or a project admin "
+            "can undo it.",
+        )
+
+    await db.delete(dismissal)
+    await record_ticket_event(
+        db,
+        ticket,
+        "finding_undismissed",
+        field="finding",
+        after={
+            "run_id": dismissal.run_id,
+            "finding_index": dismissal.finding_index,
+        },
+        actor_type="user",
+        actor_user_id=user.id,
+    )
+
+    await db.commit()
+    return {"dismissed": False}
+
+
+@router.get("/{project_id}/tickets/{ticket_id}/finding-dismissals")
+async def list_finding_dismissals(
+    project_id: str,
+    ticket_id: str,
+    auth: AuthContext = Depends(require_scope("loops:read")),
+    ctx: UserContext = Depends(get_user_context),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """List the findings dismissed on one ticket (readers)."""
+    await bound_heavy_reads(db)
+    project = await _readable_project(project_id, db, auth)
+
+    ticket = (
+        await db.execute(
+            select(Ticket).where(
+                Ticket.id == ticket_id, Ticket.project_id == project_id
+            )
+        )
+    ).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(404, _LOOP_NOT_FOUND)
+
+    await check_project_feature(ctx, "review_loop", project, db)
+
+    rows = (
+        await db.execute(
+            select(LoopFindingDismissal)
+            .where(
+                LoopFindingDismissal.project_id == project_id,
+                LoopFindingDismissal.ticket_id == ticket_id,
+            )
+            .order_by(LoopFindingDismissal.created_at, LoopFindingDismissal.id)
+        )
+    ).scalars().all()
+    return [_dismissal_to_dict(d) for d in rows]

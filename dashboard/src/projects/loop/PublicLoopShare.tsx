@@ -4,7 +4,7 @@ import { Button, Card } from '../../components/ui';
 import { resolveApiBaseUrl } from '../../auth/apiBase';
 import { fetchPublicLoopShare, isPublicStory, type PublicLoopShare as Data } from '../../api/reviewLoop';
 import { ShipReportCard } from './ShipReport';
-import { ShippedContext, StoryTimeline } from './StoryView';
+import { StoryPage } from './StoryView';
 
 type State = { kind: 'loading' } | { kind: 'unavailable' } | { kind: 'ready'; data: Data };
 
@@ -46,21 +46,12 @@ export default function PublicLoopShare() {
   }, [token]);
 
   return (
-    <main className="mx-auto min-h-screen max-w-3xl space-y-4 bg-bg-primary px-4 py-8">
+    <main className="mx-auto min-h-screen w-full min-w-0 max-w-[1120px] space-y-6 bg-bg-primary px-4 py-8 sm:px-8">
       {state.kind === 'loading' && <p className="text-center text-text-tertiary">Loading…</p>}
       {state.kind === 'unavailable' && <Unavailable />}
       {state.kind === 'ready' &&
         (isPublicStory(state.data) ? (
-          <section aria-labelledby="public-story-heading" className="space-y-4">
-            <h1 id="public-story-heading" className="text-lg font-semibold text-text-primary">{state.data.title}</h1>
-            <h2 className="sr-only">Change details</h2>
-            <ShippedContext story={state.data} />
-            {state.data.events.length === 0 ? (
-              <Card className="p-6 text-center text-sm text-text-tertiary">Nothing recorded for this change yet.</Card>
-            ) : (
-              <Card className="p-4 sm:p-5"><StoryTimeline story={state.data} projectId="" publicView /></Card>
-            )}
-          </section>
+          <StoryPage story={state.data} projectId="" publicView titleLevel="h1" />
         ) : (
           <section aria-labelledby="public-ship-heading" className="space-y-4">
             <h1 id="public-ship-heading" className="text-xs uppercase tracking-[0.04em] text-text-tertiary">Ship report</h1>

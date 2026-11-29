@@ -1,4 +1,4 @@
-import type { ChecklistItem, Loop, LoopInsights, NeedsYouResponse, ReleaseList, ScoreboardRow, ShareLink, ShipReport, Story } from '../../api/reviewLoop';
+import type { ChecklistItem, Loop, LoopInsights, NeedsYouResponse, ReleaseList, ReviewRunner, ScoreboardRow, ShareLink, ShipReport, Story, TrailStep, TrustedReviewer } from '../../api/reviewLoop';
 
 export const loops = (withUsd = true): Loop[] => [
   {
@@ -59,9 +59,14 @@ export const insights = (withUsd = true): LoopInsights => ({
     { finding: 'Naming nit', ticket_id: 'tk_child1', run_id: 'run_a3', harm: 'other', class: 'style', file: null, line: null, fixed_in_sha: null },
   ],
   caught_total: 3,
+  findings_raised: 6,
+  findings_dismissed: 1,
+  budget_recommendation: null,
+  period_tokens: 1_200_000,
+  ...(withUsd ? { period_cost_usd: 4.18 } : {}),
   cost_per_accepted_change: [
-    { period: '2026-09', tokens: 900_000, ...(withUsd ? { cost_usd: 1.4 } : {}) },
-    { period: '2026-10', tokens: 250_000, ...(withUsd ? { cost_usd: 0.38 } : {}) },
+    { period: '2026-09', changes: 4, tokens: 900_000, ...(withUsd ? { cost_usd: 1.4 } : {}) },
+    { period: '2026-10', changes: 11, tokens: 250_000, ...(withUsd ? { cost_usd: 0.38 } : {}) },
   ],
   scoreboard: scoreboard(withUsd),
   learning: [
@@ -73,6 +78,18 @@ export const insights = (withUsd = true): LoopInsights => ({
         { week: '2026-09-28', count: 2 },
         { week: '2026-10-05', count: 4 },
         { week: '2026-10-12', count: 1 },
+        { week: '2026-10-19', count: 0 },
+        { week: '2026-10-26', count: 0 },
+      ],
+    },
+    {
+      class: 'existence-oracles',
+      title: 'Same 404 for every miss',
+      joined_at: '2026-10-14T00:00:00Z',
+      series: [
+        { week: '2026-09-28', count: 1 },
+        { week: '2026-10-05', count: 2 },
+        { week: '2026-10-12', count: 0 },
         { week: '2026-10-19', count: 0 },
         { week: '2026-10-26', count: 0 },
       ],
@@ -92,6 +109,62 @@ export const insights = (withUsd = true): LoopInsights => ({
     },
   ],
 });
+
+/** The Insights checklist: one suggestion, one rule working, one still slipping. */
+export const insightsChecklist = (): ChecklistItem[] => [
+  {
+    id: 'lci_s1',
+    project_id: 'proj_fixture01',
+    slug: 'idempotency',
+    title: 'Charge once, even on retry',
+    check_text: 'Record usage once, after the provider call succeeds, so a retry never charges twice.',
+    status: 'proposed',
+    source: 'finding',
+    source_finding_refs: [{ run_id: 'run_a2', title: 'Retry loop double-charges' }, { run_id: 'run_a3', title: 'Naming nit' }],
+    times_found: 4,
+    last_found_at: '2026-10-26T08:00:00Z',
+    accepted_at: null,
+    version: 1,
+    effective_since: null,
+    declined_at: null,
+    created_at: '2026-10-26T08:00:00Z',
+    updated_at: '2026-10-26T08:00:00Z',
+  },
+  {
+    id: 'lci_a1',
+    project_id: 'proj_fixture01',
+    slug: 'existence-oracles',
+    title: 'Same 404 for every miss',
+    check_text: 'Every miss on one route returns the byte-identical 404 body.',
+    status: 'active',
+    source: 'finding',
+    times_found: 3,
+    last_found_at: '2026-10-10T08:00:00Z',
+    accepted_at: '2026-10-14T00:00:00Z',
+    version: 1,
+    effective_since: '2026-10-14T00:00:00Z',
+    declined_at: null,
+    created_at: '2026-10-10T08:00:00Z',
+    updated_at: '2026-10-14T00:00:00Z',
+  },
+  {
+    id: 'lci_a2',
+    project_id: 'proj_fixture01',
+    slug: 'access-recheck',
+    title: 'Recheck access after slow steps',
+    check_text: 'After any step that waits on another service, check again that the caller can still access the record before changing it.',
+    status: 'active',
+    source: 'finding',
+    times_found: 7,
+    last_found_at: '2026-10-12T08:00:00Z',
+    accepted_at: '2026-10-14T00:00:00Z',
+    version: 2,
+    effective_since: '2026-10-14T00:00:00Z',
+    declined_at: null,
+    created_at: '2026-10-01T08:00:00Z',
+    updated_at: '2026-10-14T00:00:00Z',
+  },
+];
 
 export const checklist = (): ChecklistItem[] => [
   {
@@ -141,16 +214,32 @@ export const checklist = (): ChecklistItem[] => [
 export const story = (): Story => ({
   ticket_id: 'tk_child1',
   title: 'Record token usage per run',
+  summary:
+    'deepseek-v4 wrote it and codex-reviewer reviewed it. After 3 review rounds the reviewer found nothing on the commit in the pull request. One real problem was caught and fixed on the way. Total cost $0.66.',
+  fold_summary: 'Then the reviewer found more problems, the agent fixed it, the reviewer found nothing new and the agent fixed it again.',
+  merge_check: null,
   events: [
-    { kind: 'brief', at: '2026-10-28T08:00:00Z', title: 'Record token usage per run' },
-    { kind: 'run', at: '2026-10-28T08:10:00Z', role: 'implementer', run_id: 'run_w1', tokens: 120_000, title: 'build' },
-    { kind: 'round', at: '2026-10-28T09:00:00Z', round: 1, title: 'NEEDS-FIXES', reviewer: 'codex-reviewer' },
-    { kind: 'finding', at: '2026-10-28T09:05:00Z', run_id: 'run_r1', round: 1, harm: 'money-spent', class: 'idempotency', title: 'Retry loop double-charges', file: 'src/billing.py', line: 12 },
-    { kind: 'fix', at: '2026-10-28T10:00:00Z', run_id: 'run_r1', round: 1, harm: 'money-spent', class: 'idempotency', sha: 'abc1234def', title: 'Retry loop double-charges' },
-    { kind: 'verdict', at: '2026-10-29T10:00:00Z', reviewer: 'codex-reviewer', sha: '3f9a2c1d44aa', title: 'VERIFIED-CLEAN' },
-    { kind: 'merge', at: '2026-10-29T11:00:00Z', title: 'Merged' },
+    { kind: 'brief', at: '2026-10-28T08:00:00Z', title: 'Record token usage per run', sentence: 'The Review Loop started on this ticket with a $1.10 budget.' },
+    { kind: 'run', at: '2026-10-28T08:40:00Z', role: 'implementer', run_id: 'run_w1', tokens: 120_000, title: 'build', sentence: 'deepseek-v4 wrote the first version ($0.33).' },
+    { kind: 'finding', at: '2026-10-28T09:05:00Z', run_id: 'run_r1', round: 1, harm: 'money-spent', class: 'idempotency', title: 'If the provider call times out, the retry records usage again, so the customer is charged twice.', file: 'src/billing.py', line: 12, finding_index: 2 },
+    { kind: 'round', at: '2026-10-28T09:05:00Z', round: 1, title: 'NEEDS-FIXES', reviewer: 'codex-reviewer', sentence: 'codex-reviewer reviewed it and found one problem that would cost money.' },
+    { kind: 'fix', at: '2026-10-28T09:31:00Z', run_id: 'run_r1', round: 1, harm: 'money-spent', class: 'idempotency', sha: 'abc1234def', title: 'Retry loop double-charges' },
+    { kind: 'run', at: '2026-10-28T09:31:00Z', role: 'implementer', run_id: 'run_w2', tokens: 80_000, sentence: 'deepseek-v4 fixed it in commit abc1234.' },
+    { kind: 'round', at: '2026-10-28T10:02:00Z', round: 2, title: 'NEEDS-FIXES', reviewer: 'codex-reviewer', sentence: 'codex-reviewer reviewed it and found nothing new.' },
+    { kind: 'run', at: '2026-10-29T07:20:00Z', role: 'implementer', run_id: 'run_w3', tokens: 60_000, sentence: 'deepseek-v4 fixed it in commit 3f9a2c1.' },
+    { kind: 'round', at: '2026-10-29T07:44:00Z', round: 3, title: 'VERIFIED-CLEAN', reviewer: 'codex-reviewer', sentence: 'codex-reviewer checked commit 3f9a2c1 and found nothing.' },
+    { kind: 'verdict', at: '2026-10-29T07:44:00Z', reviewer: 'codex-reviewer', sha: '3f9a2c1d44aa', title: 'VERIFIED-CLEAN' },
   ],
-  prs: [{ id: 'pr_1', provider: 'github', repo: 'acme/app', number: 12, title: 'Record usage', state: 'merged', branch: 'feat/usage', head_sha: '3f9a2c1d44aa', merged_at: '2026-10-29T11:00:00Z', merge_commit_sha: 'ffff', external_url: 'https://github.com/acme/app/pull/12' }],
+  trail: [
+    { kind: 'write', outcome: null, commit: 'e1d2c3b4a5', at: '2026-10-28T08:40:00Z', tokens: 120_000, cost_usd: '0.330000' },
+    { kind: 'review', outcome: 'found_problems', commit: 'e1d2c3b4a5', at: '2026-10-28T09:05:00Z', tokens: 40_000, cost_usd: '0.080000' },
+    { kind: 'fix', outcome: null, commit: 'abc1234def', at: '2026-10-28T09:31:00Z', tokens: 80_000, cost_usd: '0.120000' },
+    { kind: 'review', outcome: 'nothing_new', commit: 'abc1234def', at: '2026-10-28T10:02:00Z', tokens: 30_000, cost_usd: '0.040000' },
+    { kind: 'fix', outcome: null, commit: '3f9a2c1d44aa', at: '2026-10-29T07:20:00Z', tokens: 60_000, cost_usd: '0.060000' },
+    { kind: 'review', outcome: 'found_nothing', commit: '3f9a2c1d44aa', at: '2026-10-29T07:44:00Z', tokens: 25_000, cost_usd: '0.030000' },
+  ],
+  trail_truncated: false,
+  prs: [{ id: 'pr_1', provider: 'github', repo: 'acme/app', number: 14, title: 'Record usage', state: 'open', branch: 'feat/usage', head_sha: '3f9a2c1d44aa', merged_at: null, merge_commit_sha: null, external_url: 'https://github.com/acme/app/pull/14' }],
   releases: [{ version: 'v0.29.0', released_at: '2026-10-29T12:00:00Z' }],
   deployments: [{ environment: 'production', deployed_at: '2026-10-29T13:00:00Z', source: 'ci' }],
 });
@@ -276,5 +365,174 @@ export const shareLinks = (): ShareLink[] => [
   },
 ];
 
+/** The public story: the server leaves every dollar out. */
+export const publicStory = (): Story => {
+  const s = story();
+  return {
+    ...s,
+    summary: 'deepseek-v4 wrote it and codex-reviewer reviewed it. After 3 review rounds the reviewer found nothing on the commit in the pull request. One real problem was caught and fixed on the way.',
+    events: s.events.map((e) => ({
+      ...e,
+      ...(e.sentence ? { sentence: e.sentence.replace(' ($0.33)', '').replace('a $1.10 budget', 'a 400,000-token budget') } : {}),
+    })),
+    trail: s.trail!.map(({ cost_usd: _drop, ...rest }) => rest),
+  };
+};
+
 /** The public ship report: no cost_usd, no identities. */
 export const publicShipReport = (): ShipReport => shipReport(false);
+
+/** My review runners: one on the fixture projects that checked in a minute ago. */
+export const reviewRunners = (): ReviewRunner[] => [
+  {
+    id: 'rr_1',
+    owner_user_id: 'user_fixture01',
+    name: 'ola-macbook',
+    kind: 'local',
+    project_ids: ['proj_fixture01', 'proj_1'],
+    status: 'active',
+    last_seen_at: new Date(Date.now() - 60_000).toISOString(),
+    created_at: '2026-11-20T10:00:00Z',
+    retired_at: null,
+  },
+];
+
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+type StepSpec = [TrailStep['kind'], TrailStep['outcome'], number];
+const trailOf = (specs: StepSpec[], withUsd: boolean): TrailStep[] =>
+  specs.map(([kind, outcome, ago], i) => ({
+    kind,
+    outcome,
+    commit: kind === 'stopped' ? null : `3f9a2c1d44a${i}`,
+    at: minutesAgo(ago),
+    tokens: kind === 'stopped' ? null : 60_000 + i * 10_000,
+    ...(withUsd && kind !== 'stopped' ? { cost_usd: (0.11 + i * 0.04).toFixed(6) } : {}),
+  }));
+
+/** The Work tab: out of budget, ready, two in progress, one stopped, one finished. */
+export const workLoops = (withUsd = true): Loop[] => {
+  const base = loops(withUsd)[0];
+  const [ready, parked] = base.children;
+  const usd = (n: number) => (withUsd ? { cost_usd: n } : {});
+  const cap = (tokens: number, dollars: number) => ({ tokens, ...(withUsd ? { cost_usd: dollars } : {}) });
+  const quiet = { ready: false, verdict: null, needs_human: null, budget_projection: null, trail_truncated: false };
+  return [
+    {
+      ...base,
+      children: [
+        {
+          ...parked,
+          item_status: 'needs_human',
+          ...usd(1.12),
+          budget: cap(400_000, 1.1),
+          trail: trailOf([['write', null, 200], ['review', 'found_problems', 160], ['fix', null, 120], ['review', 'found_problems', 40]], withUsd),
+          trail_truncated: false,
+          budget_projection: {
+            last_round_tokens: 150_000,
+            last_round_problems_fixed: 1,
+            open_problems: 2,
+            suggested_add_tokens: 300_000,
+            ...(withUsd ? { last_round_cost_usd: 0.4, suggested_add_usd: 0.8 } : {}),
+          },
+        },
+        {
+          ...ready,
+          item_status: 'done',
+          round: 3,
+          ...usd(0.66),
+          pull_request: { provider: 'github', number: 14, url: 'https://github.com/acme/app/pull/14', state: 'open' },
+          reviewer_persona: 'codex-reviewer',
+          merge_check: { state: 'success' },
+          trail: trailOf([['write', null, 400], ['review', 'found_problems', 350], ['fix', null, 300], ['review', 'nothing_new', 260], ['fix', null, 200], ['review', 'found_nothing', 120]], withUsd),
+          trail_truncated: false,
+          budget_projection: null,
+        },
+        {
+          ...ready,
+          ...quiet,
+          ticket_id: 'tk_child3',
+          title: 'Add rate limiting to the webhook endpoints',
+          status: 'in_progress',
+          item_status: 'active',
+          round: 1,
+          tokens: 190_000,
+          ...usd(0.52),
+          budget: cap(400_000, 1.1),
+          trail: trailOf([['write', null, 90], ['review', 'found_problems', 60], ['fix', null, 30], ['working', null, 5]], withUsd).map((st) =>
+            st.kind === 'working' ? { ...st, working_role: 'reviewer' } : st,
+          ),
+        },
+        {
+          ...ready,
+          ...quiet,
+          ticket_id: 'tk_child4',
+          title: 'Mask emails in data exports',
+          status: 'in_progress',
+          item_status: 'active',
+          round: 0,
+          tokens: 40_000,
+          ...usd(0.11),
+          budget: cap(400_000, 1.1),
+          trail: trailOf([['working', null, 3]], withUsd),
+          no_progress: {
+            tokens_since_change: 220_000,
+            threshold_tokens: 200_000,
+            writer: 'deepseek-v4',
+            ...(withUsd ? { cost_usd_since_change: 0.41 } : {}),
+          },
+        },
+        {
+          ...ready,
+          ...quiet,
+          ticket_id: 'tk_child5',
+          title: 'Rename the export flag',
+          status: 'open',
+          item_status: 'stopped',
+          stopped_by_you: true,
+          trail: trailOf([['write', null, 900], ['review', 'found_problems', 850], ['stopped', null, 800]], withUsd),
+        },
+        {
+          ...ready,
+          ...quiet,
+          ticket_id: 'tk_child6',
+          title: 'Fix the flaky retry test',
+          status: 'done',
+          item_status: 'done',
+          round: 2,
+          ...usd(0.31),
+          trail: trailOf([['write', null, 3000], ['review', 'found_problems', 2900], ['fix', null, 2800], ['review', 'found_nothing', 2700]], withUsd),
+        },
+      ],
+    },
+  ];
+};
+
+/** Open findings on the out-of-budget child (GET …/review-state). */
+export const parkedReviewState = () => ({
+  ticket_id: 'tk_child2',
+  review_state: {
+    open_findings: [
+      { severity: 'HIGH', text: '`src/routes/keys.py:88` any org member can read the org key (harm: data-exposed)', round: 2, harm: 'data-exposed' },
+      { severity: 'HIGH', text: 'A retry can charge the customer twice src/billing.py:12 harm: money-spent', round: 2, harm: 'money-spent' },
+    ],
+    closed_findings: [],
+    last_verdict: 'NEEDS-FIXES',
+    rounds: [],
+  },
+});
+
+/** The org's trusted list: codex-reviewer, org-wide. */
+export const trustedReviewers = (): TrustedReviewer[] => [
+  {
+    id: 'tr_1',
+    org_id: 'org_fixture01',
+    project_id: null,
+    user_id: null,
+    service_key_id: 'sk_reviewer',
+    reviewer_persona: 'codex-reviewer',
+    is_active: true,
+    created_by_user_id: 'user_fixture01',
+    created_at: '2026-11-01T10:00:00Z',
+    revoked_at: null,
+  },
+];

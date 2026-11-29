@@ -16,6 +16,9 @@ const hooks = vi.hoisted(() => ({
   useSeedChecklist: vi.fn(),
   usePatchChecklistItem: vi.fn(),
   useLoopInsights: vi.fn(),
+  useProjectSpend: vi.fn(() => ({ data: { totals: { runs: 9, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, cost_usd: 4.18 }, groups: [] }, isLoading: false, error: null })),
+  useDeclineChecklistItem: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({}), isPending: false, error: null })),
+  useDismissFinding: vi.fn(() => ({ dismiss: { mutateAsync: vi.fn().mockResolvedValue({ id: 'fd_1' }), isPending: false }, undo: { mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false } })),
 }));
 vi.mock('../hooks/useReviewLoop', () => hooks);
 

@@ -6719,6 +6719,37 @@
         "title": "FileChange",
         "type": "object"
       },
+      "FindingDismissalBody": {
+        "additionalProperties": false,
+        "properties": {
+          "finding_index": {
+            "minimum": 0.0,
+            "title": "Finding Index",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "finding_index"
+        ],
+        "title": "FindingDismissalBody",
+        "type": "object"
+      },
       "FindingKey": {
         "properties": {
           "line_sha": {
@@ -10421,6 +10452,17 @@
             ],
             "title": "From Ticket Id"
           },
+          "implementer_persona": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Implementer Persona"
+          },
           "max_review_rounds": {
             "anyOf": [
               {
@@ -10498,14 +10540,29 @@
             "title": "Description",
             "type": "string"
           },
+          "existing_ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Existing Ticket Id"
+          },
           "title": {
-            "title": "Title",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           }
         },
-        "required": [
-          "title"
-        ],
         "title": "LoopTicketSpec",
         "type": "object"
       },
@@ -11924,6 +11981,10 @@
             "title": "Needs Human",
             "type": "integer"
           },
+          "no_progress": {
+            "title": "No Progress",
+            "type": "integer"
+          },
           "proposed_checklist": {
             "title": "Proposed Checklist",
             "type": "integer"
@@ -11945,6 +12006,7 @@
         "required": [
           "ready",
           "needs_human",
+          "no_progress",
           "proposed_checklist",
           "total"
         ],
@@ -49425,7 +49487,7 @@
     },
     "/api/v1/projects/{project_id}/loop-checklist/{item_id}": {
       "patch": {
-        "description": "Accept (→ active), retire (→ retired) or edit a checklist item.\n\nAccepting records ``accepted_by_user_id`` on the proposed→active\ntransition only, preserving the original acceptor on a re-accept (same\naudit-first-transition convention as knowledge dismiss).",
+        "description": "Accept, retire, undo (\"Add to checklist\"), or reword a checklist item.\n\nAccepting records ``accepted_by_user_id`` on the proposed→active\ntransition only, preserving the original acceptor on a re-accept (same\naudit-first-transition convention as knowledge dismiss). ``effective_since``\nis set when the item becomes active. Rewording an active item first writes\nits previous wording as a ``loop_checklist_revisions`` row, then bumps\n``version`` and resets ``effective_since``; the slug never changes.",
         "operationId": "patch_checklist_item_api_v1_projects__project_id__loop_checklist__item_id__patch",
         "parameters": [
           {
@@ -49482,6 +49544,171 @@
           }
         },
         "summary": "Patch Checklist Item",
+        "tags": [
+          "loop-checklist"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loop-checklist/{item_id}/decline": {
+      "post": {
+        "description": "Mark a proposed suggestion \"Not useful\" (→ retired, declined columns set).\n\nThe guarded UPDATE means a concurrent restore can't also win: only one of\ndecline/restore lands the transition. ``declined_at_times_found`` records\nthe hit count at decline time so a later re-hit must clear it by three.",
+        "operationId": "decline_checklist_item_api_v1_projects__project_id__loop_checklist__item_id__decline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Decline Checklist Item Api V1 Projects  Project Id  Loop Checklist  Item Id  Decline Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decline Checklist Item",
+        "tags": [
+          "loop-checklist"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loop-checklist/{item_id}/restore": {
+      "post": {
+        "description": "Undo \"Not useful\": a declined item returns to proposed (declined cleared).\n\nThe guard ``declined_at IS NOT NULL`` distinguishes a declined item from a\nmanually retired one — only a declined item can be restored.",
+        "operationId": "restore_checklist_item_api_v1_projects__project_id__loop_checklist__item_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Restore Checklist Item Api V1 Projects  Project Id  Loop Checklist  Item Id  Restore Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Checklist Item",
+        "tags": [
+          "loop-checklist"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loop-checklist/{item_id}/revisions": {
+      "get": {
+        "description": "List the immutable wording history for a checklist item, oldest first.",
+        "operationId": "list_checklist_revisions_api_v1_projects__project_id__loop_checklist__item_id__revisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Checklist Revisions Api V1 Projects  Project Id  Loop Checklist  Item Id  Revisions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Checklist Revisions",
         "tags": [
           "loop-checklist"
         ]
@@ -49985,6 +50212,256 @@
           }
         },
         "summary": "Close Loop Item",
+        "tags": [
+          "loops"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loops/{loop_id}/children/{ticket_id}/keep-going": {
+      "delete": {
+        "description": "Clear a no-progress acknowledgement (people only).\n\nThe warning becomes eligible again the moment tokens since the last\nchange are at or past the threshold.",
+        "operationId": "unkeep_going_loop_item_api_v1_projects__project_id__loops__loop_id__children__ticket_id__keep_going_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Unkeep Going Loop Item Api V1 Projects  Project Id  Loops  Loop Id  Children  Ticket Id  Keep Going Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unkeep Going Loop Item",
+        "tags": [
+          "loops"
+        ]
+      },
+      "post": {
+        "description": "Acknowledge a child's no-progress warning (people only).\n\nRecords the current \"tokens since the last change\" and that change's head\nso the warning stays quiet while the writer is still working toward the\nsame head, and only returns once tokens since that change pass the ack\nvalue plus the threshold. A guarded UPDATE (checklist #11) on the queue\nitem; the ticket and branch are never touched.",
+        "operationId": "keep_going_loop_item_api_v1_projects__project_id__loops__loop_id__children__ticket_id__keep_going_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Keep Going Loop Item Api V1 Projects  Project Id  Loops  Loop Id  Children  Ticket Id  Keep Going Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep Going Loop Item",
+        "tags": [
+          "loops"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loops/{loop_id}/children/{ticket_id}/resume": {
+      "post": {
+        "description": "Resume a ``stopped`` loop child (undo a stop).\n\nPeople only. The queue cursor returns to its prior state — ``needs_human``\nand ``failed`` come back as they were; ``pending``, ``active`` and\n``waiting`` come back as ``pending`` (a dead lease is never revived). The\nprior assignee is restored only while the ticket is still assigned to the\nperson who stopped it; otherwise the current assignee is kept. Only a\ncurrently-``stopped`` item can be resumed.",
+        "operationId": "resume_loop_item_api_v1_projects__project_id__loops__loop_id__children__ticket_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resume Loop Item Api V1 Projects  Project Id  Loops  Loop Id  Children  Ticket Id  Resume Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Loop Item",
+        "tags": [
+          "loops"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/loops/{loop_id}/children/{ticket_id}/stop": {
+      "post": {
+        "description": "Park one loop child as ``stopped`` and hand its ticket to the stopper.\n\nPeople only — service keys get the standard 403 from ``get_current_user``\nbefore any side effect. The queue cursor moves to ``stopped`` so the loop\nstops working the child, the ticket is reassigned to the person who\nstopped it through the normal assignment path (persona XOR person XOR\ncontact, watchers, ticket events and For You), and any open worker lease\nis dropped so a late finish is refused. ``Ticket.status`` is never\nchanged; git and the pull request are never touched. Only a pending,\nactive, waiting, needs_human or failed item can be stopped; done or\nalready-stopped is a 409.",
+        "operationId": "stop_loop_item_api_v1_projects__project_id__loops__loop_id__children__ticket_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Stop Loop Item Api V1 Projects  Project Id  Loops  Loop Id  Children  Ticket Id  Stop Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Loop Item",
         "tags": [
           "loops"
         ]
@@ -53854,6 +54331,188 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/tickets/{ticket_id}/finding-dismissals": {
+      "get": {
+        "description": "List the findings dismissed on one ticket (readers).",
+        "operationId": "list_finding_dismissals_api_v1_projects__project_id__tickets__ticket_id__finding_dismissals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Finding Dismissals Api V1 Projects  Project Id  Tickets  Ticket Id  Finding Dismissals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Finding Dismissals",
+        "tags": [
+          "loops"
+        ]
+      },
+      "post": {
+        "description": "Dismiss one review finding as not a real problem (people only).\n\nA dismissal only feeds counts — it never changes merge readiness, verdict\ntrust, review state, the merge check or loop state. Repeating the same\n``(run_id, finding_index)`` returns the existing row (idempotent, 200).",
+        "operationId": "dismiss_finding_api_v1_projects__project_id__tickets__ticket_id__finding_dismissals_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingDismissalBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Dismiss Finding Api V1 Projects  Project Id  Tickets  Ticket Id  Finding Dismissals Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss Finding",
+        "tags": [
+          "loops"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/tickets/{ticket_id}/finding-dismissals/{dismissal_id}": {
+      "delete": {
+        "description": "Undo a finding dismissal (people only).\n\nOnly the person who dismissed it, or a project admin, may undo it.",
+        "operationId": "undismiss_finding_api_v1_projects__project_id__tickets__ticket_id__finding_dismissals__dismissal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dismissal_id",
+            "required": true,
+            "schema": {
+              "title": "Dismissal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Undismiss Finding Api V1 Projects  Project Id  Tickets  Ticket Id  Finding Dismissals  Dismissal Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undismiss Finding",
+        "tags": [
+          "loops"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/tickets/{ticket_id}/jira": {
       "delete": {
         "operationId": "unlink_jira_api_v1_projects__project_id__tickets__ticket_id__jira_delete",
@@ -55088,6 +55747,54 @@
         "summary": "Initiate Transfer",
         "tags": [
           "project-transfers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/trusted-reviewer-names": {
+      "get": {
+        "description": "The active trusted-reviewer persona names for a project (Review Loop C2).\n\nSame visibility as ``list_loops`` — a byte-identical 404 for an unknown or\nunreadable project, and service keys need ``loops:read`` — but with no plan\ngate: every project member may read these names. Project-scoped rows win\nover org-scoped rows with the same name; results are sorted by name.",
+        "operationId": "list_trusted_reviewer_names_api_v1_projects__project_id__trusted_reviewer_names_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Trusted Reviewer Names Api V1 Projects  Project Id  Trusted Reviewer Names Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Trusted Reviewer Names",
+        "tags": [
+          "loops"
         ]
       }
     },

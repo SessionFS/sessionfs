@@ -44,6 +44,7 @@ _NEEDS_HUMAN_TITLES = (
 
 _READY_TITLE = "Merge ready"
 _READY_REASON = "Trusted VERIFIED-CLEAN bound to head"
+_NO_PROGRESS_TITLE = "No progress"
 _PROPOSED_REASON = "Proposed checklist item awaits acceptance"
 
 
@@ -67,6 +68,7 @@ def _empty_counts() -> dict[str, Any]:
     return {
         "ready": 0,
         "needs_human": 0,
+        "no_progress": 0,
         "proposed_checklist": 0,
         "total": 0,
         "truncated": False,
@@ -149,6 +151,9 @@ async def needs_you(db: AsyncSession, *, user_id: str) -> dict[str, Any]:
         project_name = names[project_id]
         can_act = project_id in editable_ids
         for child in loop["children"]:
+            # A stopped child is parked by a person, not waiting on anyone.
+            if child.get("item_status") == "stopped":
+                continue
             sort_at = _sort_at(updated_by_child.get(child["ticket_id"]))
             base = {
                 "project_id": project_id,
@@ -183,6 +188,27 @@ async def needs_you(db: AsyncSession, *, user_id: str) -> dict[str, Any]:
                             },
                         )
                     )
+            # No-progress warning (redesign item 8): a writer that keeps
+            # spending without pushing a new commit. Dollars are never read
+            # here, so the sentence carries the token figure only.
+            if child.get("no_progress"):
+                no_progress = child["no_progress"]
+                writer = no_progress.get("writer") or "The agent"
+                tokens = no_progress["tokens_since_change"]
+                items.append(
+                    (
+                        sort_at,
+                        {
+                            **base,
+                            "kind": "no_progress",
+                            "title": _NO_PROGRESS_TITLE,
+                            "reason": (
+                                f"{writer} has spent {tokens:,} tokens on "
+                                f"{child['title']} and hasn't written a change yet."
+                            ),
+                        },
+                    )
+                )
 
     # Proposed checklist items across all readable projects, newest first:
     # counted in SQL, and only the rows that can make the item cap loaded.
@@ -234,8 +260,12 @@ async def needs_you(db: AsyncSession, *, user_id: str) -> dict[str, Any]:
             counts["ready"] += 1
         elif kind == "needs_human":
             counts["needs_human"] += 1
+        elif kind == "no_progress":
+            counts["no_progress"] += 1
     counts["proposed_checklist"] = proposed_total
-    counts["total"] = sum(counts[k] for k in ("ready", "needs_human", "proposed_checklist"))
+    counts["total"] = sum(
+        counts[k] for k in ("ready", "needs_human", "no_progress", "proposed_checklist")
+    )
     counts["truncated"] = loops_truncated
 
     # Newest first; stable tie-break so pagination/cap is deterministic.

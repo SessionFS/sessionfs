@@ -422,9 +422,9 @@ async def _project_write_gated(
     then the project scope lock (re-authorized) so the active-template cap
     is checked serially."""
     project = await _project_for_write(project_id, db, auth, _TEMPLATE_NOT_FOUND)
-    await check_project_feature(ctx, "review_loop", project, db)
+    await check_project_feature(ctx, "workflow_templates", project, db)
     await lock_project_scope_authorized(
-        db, project, auth=auth, ctx=ctx, feature="review_loop"
+        db, project, auth=auth, ctx=ctx, feature="workflow_templates"
     )
     return project
 
@@ -565,8 +565,8 @@ async def _org_write_gated(db: AsyncSession, auth: AuthContext, org_id: str) -> 
     ``review_loop``, then the org row lock for the active-template cap."""
     await _org_admin(db, auth, org_id)
     plan = await resolve_org_plan_tier(org_id, db)
-    if "review_loop" not in get_features_for_tier(plan):
-        raise_project_upgrade_required("review_loop", plan, None)
+    if "workflow_templates" not in get_features_for_tier(plan):
+        raise_project_upgrade_required("workflow_templates", plan, None)
     await db.execute(
         select(Organization.id).where(Organization.id == org_id).with_for_update()
     )
@@ -695,9 +695,9 @@ async def start_workflow(
     project = await _project_for_write(project_id, db, auth, _TEMPLATE_NOT_FOUND)
     template = await _usable_template(db, auth, project, body.template_id)
     _require_loop_downstream_scopes(auth)
-    await check_project_feature(ctx, "review_loop", project, db)
+    await check_project_feature(ctx, "workflow_templates", project, db)
     await lock_project_scope_authorized(
-        db, project, auth=auth, ctx=ctx, feature="review_loop"
+        db, project, auth=auth, ctx=ctx, feature="workflow_templates"
     )
     # Re-read the template under the lock: a concurrent edit or disable
     # since the visibility check must not start a superseded version.
@@ -838,7 +838,7 @@ async def get_workflow_plan(
     config = _load_loop_config(loop.loop_config) if loop is not None else {}
     if loop is None or wf.workflow_pin(config) is None:
         raise HTTPException(404, _LOOP_NOT_FOUND)
-    await check_project_feature(ctx, "review_loop", project, db)
+    await check_project_feature(ctx, "workflow_templates", project, db)
     plan = await wf.compute_plan(
         db, loop, config, checklist_items=await _active_checklist_items(db, project_id)
     )

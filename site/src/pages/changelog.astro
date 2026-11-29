@@ -17,6 +17,30 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.33.4 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.33.4</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">November 29, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">A Review Loop page anyone can follow, and review loops in the Community edition</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>A Review Loop page anyone can follow.</strong> The first visit explains what a Review Loop is, how it works and why it can&rsquo;t run up a bill or approve its own work, then walks you through three steps before your first loop: connect the repository, choose a trusted reviewer and choose where agents run. The page has two tabs, <strong>Work</strong> and <strong>Insights</strong>; old board and ship links open the matching tab. See <a href="/review-loop/" class="text-brand hover:underline">Worker Review Loop</a>.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Start a loop in one dialog.</strong> Pick a ticket (or existing tasks), who writes the change, a trusted reviewer, and a Small, Medium or Large budget shown in dollars, with the tokens in a tooltip. Once you have run at least 5 loops, the dialog recommends a budget from them. From the CLI: <span class="font-mono text-accent text-sm">sfs loop start --writer PERSONA --task TICKET_ID</span>; the writer must be a different agent from the reviewer.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Work shows only what needs you, in plain sentences.</strong> A loop that ran out of budget offers <strong>Add $X and continue</strong> (sized from the last round&rsquo;s cost) or <strong>Stop the loop</strong>. A change ready to merge says why it can be trusted and shows the real state of the &ldquo;SessionFS review loop&rdquo; check. A writer that keeps spending without producing a change is flagged as <strong>No change yet</strong>, with <strong>Keep going</strong> to silence the warning. Loops in progress show a dot for each round.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Stop a loop and undo it.</strong> Stopping keeps the ticket and branch, assigns the ticket to you and merges nothing; <strong>Resume</strong> puts it back as it was. <span class="font-mono text-accent text-sm">sfs loop stop</span>, <span class="font-mono text-accent text-sm">sfs loop resume</span> and <span class="font-mono text-accent text-sm">sfs loop keep-going [--clear]</span>, or <span class="font-mono text-accent text-sm">POST /api/v1/projects/&#123;id&#125;/loops/&#123;loop_id&#125;/children/&#123;ticket_id&#125;/stop</span>, <span class="font-mono text-accent text-sm">/resume</span> and <span class="font-mono text-accent text-sm">/keep-going</span>.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>A story for every change.</strong> Each change is told in plain sentences with a step strip, and the middle steps fold away. A person can mark a finding as not a real problem: it changes only the counts and the story, never merge readiness, verdicts or the merge check. <span class="font-mono text-accent text-sm">sfs loop finding dismiss|undismiss|list</span>. Public share links use the same page.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Insights that answer &ldquo;is it worth it?&rdquo;</strong> Real problems stopped before merge, what the loop&rsquo;s own writing and reviewing cost per problem and per finished change, and your checklist: add or mark suggested rules not useful, reword a rule (saved as a new version) or remove it, each with Undo. <span class="font-mono text-accent text-sm">sfs loop checklist reword|decline|restore</span>.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Changed: the basic review loop is in the Community edition.</strong> A keyless Community install now includes review loops. Workflow templates and release tracking (including per-org delivery webhooks) are separate Team+ features. On the hosted cloud and licensed installs nothing changes: review loops stay on Team and Enterprise. See <a href="/self-hosted/#editions" class="text-brand hover:underline">Editions</a>.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">Migrations 140&ndash;142 (stopped loop items, finding dismissals and checklist versions, no-progress acknowledgements). 13396 backend tests + 2546 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.33.3 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +48,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.33.3</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">November 24, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Jira search, helper limits per question, and lighter large uploads</h2>
         <ul class="space-y-2 text-base text-muted">

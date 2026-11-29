@@ -920,7 +920,7 @@ class TestNewToolDispatch:
             "reviewer_persona": "codex",
             "tickets": [{"description": "no title"}],
         })
-        assert "tickets[0].title is required" in result["error"]
+        assert "tickets[0] needs a title or existing_ticket_id" in result["error"]
         assert not captured
 
     @pytest.mark.asyncio

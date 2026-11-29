@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,9 @@ const hooks = vi.hoisted(() => ({
   usePatchChecklistItem: vi.fn(),
   useReleases: vi.fn(),
   useShipReport: vi.fn(),
+  useProjectSpend: vi.fn(() => ({ data: { totals: { runs: 9, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, tokens_on_plans: 0, cost_usd: 4.18 }, groups: [] }, isLoading: false, error: null })),
+  useDeclineChecklistItem: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({}), isPending: false, error: null })),
+  useDismissFinding: vi.fn(() => ({ dismiss: { mutateAsync: vi.fn().mockResolvedValue({ id: 'fd_1' }), isPending: false }, undo: { mutateAsync: vi.fn().mockResolvedValue(undefined), isPending: false } })),
 }));
 vi.mock('../../hooks/useReviewLoop', () => hooks);
 
@@ -109,7 +112,7 @@ describe('Ship Reports', () => {
     expect(screen.queryByRole('button', { name: 'Copy markdown' })).not.toBeInTheDocument();
   });
 
-  it('is the third tab and has no axe violations', async () => {
+  it('lives on the Insights tab (older ?view=ship links land there) and has no axe violations', async () => {
     setup();
     const { container } = render(
       <MemoryRouter>
@@ -118,7 +121,8 @@ describe('Ship Reports', () => {
         </main>
       </MemoryRouter>,
     );
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Board', 'Ship Reports']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Work', 'Insights']);
+    expect(screen.getByRole('tab', { name: 'Insights' })).toHaveAttribute('aria-selected', 'true');
     expect(await axe(container)).toHaveNoViolations();
   });
 });
@@ -142,15 +146,16 @@ describe('Model scoreboard', () => {
     expect(screen.getByText('310k tokens')).toBeInTheDocument();
   });
 
-  it('is hidden when empty, and shown in the Overview when present', () => {
+  it('is hidden when empty, and shown on Insights when present', () => {
     const { container } = render(<Scoreboard rows={[]} />);
     expect(container).toBeEmptyDOMElement();
     setup();
     render(
       <MemoryRouter>
-        <main><ReviewLoopTab projectId="proj_1" storyId={null} onOpenStory={vi.fn()} /></main>
+        <main><ReviewLoopTab projectId="proj_1" storyId={null} onOpenStory={vi.fn()} view="insights" /></main>
       </MemoryRouter>,
     );
+    fireEvent.click(screen.getByRole('button', { name: 'More detail' }));
     expect(screen.getByRole('heading', { name: 'Model scoreboard' })).toBeInTheDocument();
   });
 });
@@ -164,7 +169,7 @@ describe('Story shipped context', () => {
       </MemoryRouter>,
     );
     const box = screen.getByTestId('story-shipped');
-    expect(within(box).getByRole('link', { name: /acme\/app #12/ })).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(within(box).getByRole('link', { name: /acme\/app #14/ })).toHaveAttribute('rel', 'noopener noreferrer');
     expect(within(box).getByText('v0.29.0')).toBeInTheDocument();
     expect(within(box).getByText(/production/)).toBeInTheDocument();
   });

@@ -15,6 +15,7 @@ KNOWN_KINDS = [
     "ticket",
     "loop_ready",
     "loop_needs_human",
+    "loop_no_progress",
     "loop_harmful_findings",
     "meeting_action",
     "chat_action",
@@ -82,6 +83,20 @@ def test_ticket_what_and_from_name_the_concrete_things() -> None:
     out = explain("ticket", title="Fix the login flow", project_name="Acme")
     assert "Fix the login flow" in out["what"]
     assert "Acme" in out["from"]
+
+
+def test_loop_no_progress_names_title_reason_and_loop() -> None:
+    out = explain(
+        "loop_no_progress",
+        loop_title="Codex review",
+        child_title="Add login",
+        reason="The agent has spent 50,000 tokens without a new change.",
+        basis="starter",
+    )
+    assert "Add login" in out["what"]
+    assert "50,000 tokens" in out["what"]
+    assert "Codex review" in out["from"]
+    assert out["why"] == "You started this review loop, so its children are yours."
 
 
 def test_loop_child_names_title_reason_and_loop() -> None:

@@ -384,6 +384,10 @@ async def start_worker_run(
     if item is not None:
         if item.item_status == "needs_human":
             raise _needs_human("This loop item is parked for a human.")
+        if item.item_status == "stopped":
+            raise HTTPException(
+                409, {"error": "loop_item_stopped", "message": "This loop item is stopped."}
+            )
         if item.item_status in ("done", "failed"):
             raise HTTPException(
                 409, {"error": "loop_item_closed", "message": "This loop item is closed."}

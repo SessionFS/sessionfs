@@ -106,8 +106,14 @@ def upgraded_054_db_path(migration_054_db_path: Path) -> Path:
         "closed_by_user_id",
         "auto_close_review_kind",
         "prior_implementer_service_key_ids",  # 125
+        "stopped_at",  # 140
+        "stopped_by_user_id",  # 140
+        "stop_prior_status",  # 140
+        "stop_prior_assignee",  # 140
+        "progress_ack_head_sha",  # 142
     ):
         conn.execute(f"ALTER TABLE work_queue_items ADD COLUMN {col} VARCHAR")
+    conn.execute("ALTER TABLE work_queue_items ADD COLUMN progress_ack_tokens INTEGER")  # 142
     conn.commit()
     conn.close()
     return migration_054_db_path

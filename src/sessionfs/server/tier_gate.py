@@ -387,6 +387,8 @@ PROJECT_SCOPED_FEATURES = frozenset(
         "agent_tickets",
         "agent_runs",
         "review_loop",
+        "workflow_templates",
+        "release_tracking",
         "evaluations",
     }
 )

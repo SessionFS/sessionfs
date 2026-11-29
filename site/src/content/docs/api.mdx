@@ -279,15 +279,22 @@ Available scopes (the `*` wildcard is reserved for legacy user/admin keys; servi
 
 ### Review Loop (v0.29.2)
 
-Start and watch a [worker review loop](/review-loop/), set its budgets and keep the project checklist. Tier: **Team+** for loops; the checklist is on every plan.
+Start and watch a [worker review loop](/review-loop/), set its budgets and keep the project checklist. Tier: **Team+** for loops on the hosted cloud and licensed installs; the Community edition includes the basic review loop from v0.33.4. The checklist is on every plan.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/api/v1/projects/{id}/loops` | Bearer (`loops:write`) | Start a loop on an existing issue (`from_ticket_id`, or its alias `ticket_id` as on workflow start; two different values are a `422`) or a new one (`title`). Files one child task per entry in `tickets` and creates the reviewer's work queue. Optional `token_budget`, `cost_budget_usd` (org owners and admins only) and `max_review_rounds` (no default cap) |
+| POST | `/api/v1/projects/{id}/loops` | Bearer (`loops:write`) | Start a loop on an existing issue (`from_ticket_id`, or its alias `ticket_id` as on workflow start; two different values are a `422`) or a new one (`title`). Files one child task per entry in `tickets`, or adopts an existing task when the entry carries `existing_ticket_id` (v0.33.4), and creates the reviewer's work queue. Optional `implementer_persona` names the writer; it must be an active persona different from `reviewer_persona`. Optional `token_budget`, `cost_budget_usd` (org owners and admins only) and `max_review_rounds` (no default cap) |
 | GET | `/api/v1/projects/{id}/loops` | Bearer (`loops:read`) | The project's loops with status, children, spend and budget |
 | GET | `/api/v1/projects/{id}/loops/{loop_id}` | Bearer (`loops:read`) | One loop: each child's status, branch, head commit, review rounds, harm, tokens, budget use and merge readiness |
 | PATCH | `/api/v1/projects/{id}/loops/{loop_id}` | Bearer (`loops:write`) | Raise or clear a budget. Only the fields you send change; an explicit `null` clears a limit. Dollar limits need org owner or admin standing |
 | POST | `/api/v1/projects/{id}/loops/{loop_id}/children/{ticket_id}/close` | Bearer (user key only) | Close an item the loop handed back as `needs_human`. People only: service keys get 403. The ticket keeps its own status |
+| POST | `/api/v1/projects/{id}/loops/{loop_id}/children/{ticket_id}/stop` | Bearer (user key only, editor) | Stop a loop item (v0.33.4): the ticket and branch are kept, the ticket is assigned to the caller and nothing merges |
+| POST | `/api/v1/projects/{id}/loops/{loop_id}/children/{ticket_id}/resume` | Bearer (user key only, editor) | Undo a stop: restores the item's previous state, and its previous assignee when that assignee is still valid |
+| POST | `/api/v1/projects/{id}/loops/{loop_id}/children/{ticket_id}/keep-going` | Bearer (user key only, editor) | Acknowledge the item's no-progress warning (the writer spent a quarter of the token budget, at least 50,000 tokens or 200,000 without a budget, since its last new commit); it stays quiet until another threshold passes. `DELETE` clears the acknowledgement |
+| GET | `/api/v1/projects/{id}/trusted-reviewer-names` | Bearer (`loops:read`) | The names of the project's trusted reviewers, readable by every project member (names only) |
+| POST | `/api/v1/projects/{id}/tickets/{tid}/finding-dismissals` | Bearer (user key only, editor) | Mark a review finding as not a real problem (`run_id`, `finding_index`, optional `reason`). Changes only the insights counts and the story; merge readiness, verdicts and the merge check are untouched. Repeating it returns the same dismissal |
+| GET | `/api/v1/projects/{id}/tickets/{tid}/finding-dismissals` | Bearer | The ticket's dismissed findings |
+| DELETE | `/api/v1/projects/{id}/tickets/{tid}/finding-dismissals/{dismissal_id}` | Bearer (user key only) | Undo a dismissal (the person who made it, or a project admin) |
 | GET | `/api/v1/projects/{id}/tickets/{tid}/loop-report` | Bearer (`loops:read`) | Per review round: findings by harm, known versus new checklist classes, design-stage findings and the tokens (and dollars, for admins) the round cost |
 | GET | `/api/v1/projects/{id}/loop-insights` | Bearer (`loops:read`) | Findings caught, cost per accepted change by month and how many new checklist classes were learned. Query: `from`, `to` (window up to 366 days) |
 | GET | `/api/v1/projects/{id}/tickets/{tid}/story` | Bearer (`loops:read`) | The ticket's ordered event stream: brief, run, round, finding, fix, verdict, merge |
@@ -295,7 +302,10 @@ Start and watch a [worker review loop](/review-loop/), set its budgets and keep 
 | GET | `/api/v1/projects/{id}/loop-checklist.md` | Bearer | Active items as markdown for a brief |
 | POST | `/api/v1/projects/{id}/loop-checklist` | Bearer (editor) | Propose an item (`title`, optional `check_text` and `slug`) |
 | POST | `/api/v1/projects/{id}/loop-checklist/seed` | Bearer (editor) | Offer the generic starter items as proposals |
-| PATCH | `/api/v1/projects/{id}/loop-checklist/{item_id}` | Bearer (editor) | Accept, retire or edit an item |
+| PATCH | `/api/v1/projects/{id}/loop-checklist/{item_id}` | Bearer (editor) | Accept, retire or edit an item. Changing an active item's `title` or `check_text` saves a new version (v0.33.4); runs already under way keep the old wording |
+| GET | `/api/v1/projects/{id}/loop-checklist/{item_id}/revisions` | Bearer (`loops:read`) | An item's earlier wordings, newest first |
+| POST | `/api/v1/projects/{id}/loop-checklist/{item_id}/decline` | Bearer (`loops:write`, editor) | Mark a proposed item not useful; it is proposed again only after reviewers catch the same problem three more times |
+| POST | `/api/v1/projects/{id}/loop-checklist/{item_id}/restore` | Bearer (`loops:write`, editor) | Undo `decline`: the item goes back to proposed |
 | POST | `/api/v1/projects/{id}/loop-share-links` | Bearer (`loops:write`, editor, Team+) | Mint a revocable, expiring public link to a story (`{"kind": "story", "ticket_id": ...}`) or a ship report (`{"kind": "ship_report", "release_version" | "month": ...}`), optional `expires_days` (1–90, default 30). Returns the raw `token` exactly once plus the public `url`; only its SHA-256 is stored |
 | GET | `/api/v1/projects/{id}/loop-share-links` | Bearer (`loops:read`, editor) | List a project's share links newest first; tokens are never returned |
 | DELETE | `/api/v1/projects/{id}/loop-share-links/{link_id}` | Bearer (`loops:write`, editor) | Revoke a share link (soft — the row is kept for audit) |
