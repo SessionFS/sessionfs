@@ -161,6 +161,20 @@ Linking an installation goes through GitHub OAuth. SessionFS accepts the link on
 | `SESSIONFS_DEVICE_ID` | This device's id for device-targeted skill assignments and for skills-policy compliance reports (`sfs skill pull`, the daemon). When unset, compliance reports use a random id generated once and kept in `~/.sessionfs/skills/policy_device_id`. | unset |
 | `SFS_SKILL_USAGE_REPORTING` | **Client-side.** Set to `0`, `false`, `off` or `no` to stop `sfs skill add/remove/pull` and the daemon's skill reconcile from reporting hosted-marketplace install counts (installs, uninstalls, translation failures, active-install pings). Counts are also off whenever telemetry is off (`SFS_NO_TELEMETRY` or `[telemetry] enabled = false`). The server keeps daily aggregates only. Counts are sent only after the one-time install-count notice has been shown by an interactive `sfs skill` command; `1`, `true`, `on` or `yes` enables them without it (for example on CI or for the daemon). | on, after the notice |
 
+## Review Runner (`sfs runner`)
+
+All client-side. Read by `sfs runner` on the machine that runs reviews.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SFS_RUNNER_MODEL` | Model the runner reviews with. Overrides `model` under `[model]` in `runner.toml` | `claude-sonnet-5-5` |
+| `SFS_RUNNER_PROVIDER` | Provider id from the provider registry (for example `anthropic`, `openai`). Unset: detected from the model name | detected |
+| `SFS_RUNNER_BASE_URL` | OpenAI-compatible endpoint (LiteLLM, vLLM, Ollama, a gateway) | unset |
+| `SFS_RUNNER_API_KEY` | The model API key. Unset: the provider's usual variable (for example `ANTHROPIC_API_KEY`). Never written to `runner.toml` and never sent to SessionFS | unset |
+| `SFS_RUNNER_GIT_TOKEN` | Token for fetching from an `https://` repository source, sent only as an HTTP authorization header scoped to that source URL (`http.<url>.extraHeader`; never on the command line, never logged, never used for local paths or other hosts). Put the token here, not in the URL: `https://user:token@…` sources are refused | unset |
+| `SFS_RUNNER_GIT_USER` | User name paired with `SFS_RUNNER_GIT_TOKEN` (GitLab: `oauth2`) | `x-access-token` |
+| `SFS_RUNNER_CONFIG` | Path of the runner configuration file | `~/.sessionfs/runner.toml` |
+
 ## Session Capture
 
 | Variable | Description | Default |

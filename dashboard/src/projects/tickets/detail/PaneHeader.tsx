@@ -98,6 +98,8 @@ export interface PaneHeaderProps {
   onEditSchedule: (field: 'due date' | 'estimate') => void;
   /** Rendered under the properties (the reassign editor, a confirm). */
   below?: ReactNode;
+  /** Trailing actions on the properties row (Review). */
+  actions?: ReactNode;
 }
 
 export function PaneHeader({ titleRef, reassignRef, ...p }: PaneHeaderProps) {
@@ -285,6 +287,8 @@ export function PaneHeader({ titleRef, reassignRef, ...p }: PaneHeaderProps) {
               Est. <span className="font-mono text-text-primary">{t.estimated_effort}</span>
             </span>
           ))}
+
+        {p.actions && <span className="ml-auto inline-flex items-center gap-1.5">{p.actions}</span>}
       </div>
 
       {p.below}

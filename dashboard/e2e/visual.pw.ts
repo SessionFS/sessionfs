@@ -150,6 +150,10 @@ const PAGES: Scenario[] = [
   { name: 'settings-integrations', path: '/settings/integrations' },
   { name: 'settings-data-protection', path: '/settings/data-protection' },
   { name: 'settings-sync', path: '/settings/sync' },
+  { name: 'settings-review-runners', path: '/settings/review-runners' },
+  { name: 'review-request', path: '/review-requests/rr_fixture01' },
+  { name: 'review-request-queued', path: '/review-requests/rr_fixture02' },
+  { name: 'review-request-incomplete', path: '/review-requests/rr_fixture03' },
   { name: 'help', path: '/help' },
   { name: 'billing', path: '/settings/billing' },
 ];

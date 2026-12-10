@@ -359,6 +359,7 @@ async def next_review_request(
             "pr_number": candidate.pr_number,
             "head_sha": candidate.head_sha,
             "base_sha": candidate.base_sha,
+            "base_ref": candidate.base_ref,
             "profile": candidate.profile,
             "instructions_version": candidate.instructions_version,
             "status": candidate.status,

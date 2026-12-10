@@ -324,3 +324,203 @@ class TestReasoningParamShape:
         )
         assert await call_llm("o3", "sys", "prompt", "k", provider="openai") == "ok"
         assert "reasoning_effort" not in json.loads(reqs[1].content)
+
+
+# ---------------------------------------------------------------------------
+# Anthropic direct API: current Claude models reject ``temperature``
+# ---------------------------------------------------------------------------
+
+ANTHROPIC_TEMPERATURE_ERROR = {
+    "type": "error",
+    "error": {
+        "type": "invalid_request_error",
+        "message": "`temperature` is deprecated for this model.",
+    },
+}
+
+ANTHROPIC_OK = {
+    "type": "message",
+    "content": [{"type": "text", "text": "OK"}],
+    "usage": {"input_tokens": 3, "output_tokens": 1},
+}
+
+ANTHROPIC_TEXT_STREAM = b"".join(
+    [
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":3,"output_tokens":0}}}\n\n',
+        b'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}\n\n',
+        b'data: {"type":"content_block_stop","index":0}\n\n',
+        b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
+        b'data: {"type":"message_stop"}\n\n',
+    ]
+)
+
+
+class TestAnthropicTemperatureRejection:
+    def test_deprecated_wording_classified(self):
+        text = json.dumps(ANTHROPIC_TEMPERATURE_ERROR)
+        assert _classify_param_error(400, text) == frozenset({"temperature"})
+
+    @pytest.mark.asyncio
+    async def test_sync_retries_without_temperature_and_caches(self, monkeypatch):
+        reqs = _sync_requests(
+            monkeypatch,
+            [
+                httpx.Response(400, json=ANTHROPIC_TEMPERATURE_ERROR),
+                httpx.Response(200, json=ANTHROPIC_OK),
+                httpx.Response(200, json=ANTHROPIC_OK),
+            ],
+        )
+        out = await call_llm("claude-sonnet-5-5", "sys", "hi", "k", provider="anthropic")
+        assert out == "OK"
+        assert "temperature" in json.loads(reqs[0].content)
+        assert "temperature" not in json.loads(reqs[1].content)
+        out = await call_llm("claude-sonnet-5-5", "sys", "hi", "k", provider="anthropic")
+        assert out == "OK"
+        assert len(reqs) == 3
+        assert "temperature" not in json.loads(reqs[2].content)  # remembered
+
+    @pytest.mark.asyncio
+    async def test_sync_unrelated_400_raises_without_retry(self, monkeypatch):
+        reqs = _sync_requests(
+            monkeypatch,
+            [httpx.Response(400, json={"type": "error", "error": {"message": "bad request"}})],
+        )
+        with pytest.raises(httpx.HTTPStatusError):
+            await call_llm("claude-sonnet-5-5", "sys", "hi", "k", provider="anthropic")
+        assert len(reqs) == 1
+
+    @pytest.mark.asyncio
+    async def test_older_model_keeps_temperature(self, monkeypatch):
+        reqs = _sync_requests(monkeypatch, [httpx.Response(200, json=ANTHROPIC_OK)])
+        await call_llm("claude-sonnet-4", "sys", "hi", "k", provider="anthropic")
+        assert json.loads(reqs[0].content)["temperature"] == 0
+
+    @pytest.mark.asyncio
+    async def test_stream_retries_without_temperature(self):
+        handler = _stream_handler(
+            [
+                httpx.Response(400, json=ANTHROPIC_TEMPERATURE_ERROR),
+                httpx.Response(
+                    200, content=ANTHROPIC_TEXT_STREAM, headers={"content-type": "text/event-stream"}
+                ),
+            ]
+        )
+        requests: list[dict] = []
+
+        def wrapping(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return handler(request)
+
+        with _mock_stream(wrapping):
+            events = await collect(
+                stream_chat(
+                    model="claude-sonnet-5-5",
+                    system="sys",
+                    messages=[user_message("hi")],
+                    tools=[],
+                    api_key="k",
+                    provider="anthropic",
+                    temperature=0,
+                )
+            )
+        assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Hi"
+        assert len(requests) == 2
+        assert requests[0]["temperature"] == 0
+        assert "temperature" not in requests[1]
+
+    @pytest.mark.asyncio
+    async def test_stream_rejected_top_p_never_brings_back_temperature(self):
+        top_p_error = {"type": "error", "error": {"type": "invalid_request_error",
+                       "message": "top_p is deprecated for this model."}}
+        handler = _stream_handler(
+            [
+                httpx.Response(400, json=top_p_error),
+                httpx.Response(
+                    200, content=ANTHROPIC_TEXT_STREAM, headers={"content-type": "text/event-stream"}
+                ),
+            ]
+        )
+        requests: list[dict] = []
+
+        def wrapping(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return handler(request)
+
+        with _mock_stream(wrapping):
+            await collect(
+                stream_chat(
+                    model="claude-sonnet-5-5",
+                    system="sys",
+                    messages=[user_message("hi")],
+                    tools=[],
+                    api_key="k",
+                    provider="anthropic",
+                    temperature=0,
+                    top_p=0.9,
+                )
+            )
+        assert len(requests) == 2
+        assert requests[0]["top_p"] == 0.9 and "temperature" not in requests[0]
+        # top_p was dropped; the caller's temperature still isn't sent.
+        assert "top_p" not in requests[1] and "temperature" not in requests[1]
+
+    @pytest.mark.asyncio
+    async def test_stream_unrelated_400_raises(self):
+        handler = _stream_handler(
+            [httpx.Response(400, json={"type": "error", "error": {"message": "bad request"}})]
+        )
+        with _mock_stream(handler):
+            with pytest.raises(ProviderError):
+                await collect(
+                    stream_chat(
+                        model="claude-sonnet-5-5",
+                        system="sys",
+                        messages=[user_message("hi")],
+                        tools=[],
+                        api_key="k",
+                        provider="anthropic",
+                        temperature=0,
+                    )
+                )
+
+
+class TestCallLimitsAndUsage:
+    @pytest.mark.asyncio
+    async def test_anthropic_max_tokens_and_usage(self, monkeypatch):
+        reqs = _sync_requests(
+            monkeypatch,
+            [httpx.Response(200, json={**ANTHROPIC_OK, "usage": {"input_tokens": 7, "output_tokens": 900}})],
+        )
+        usage: dict = {}
+        await call_llm(
+            "claude-sonnet-4", "sys", "hi", "k", provider="anthropic", max_tokens=32000, usage=usage
+        )
+        assert json.loads(reqs[0].content)["max_tokens"] == 32000
+        assert usage == {"input_tokens": 7, "output_tokens": 900}
+
+    @pytest.mark.asyncio
+    async def test_openai_max_tokens_and_usage(self, monkeypatch):
+        reqs = _sync_requests(
+            monkeypatch,
+            [
+                httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": "x"}}],
+                        "usage": {"prompt_tokens": 11, "completion_tokens": 22},
+                    },
+                )
+            ],
+        )
+        usage: dict = {}
+        await call_llm("gpt-4o", "sys", "hi", "k", provider="openai", max_tokens=12345, usage=usage)
+        body = json.loads(reqs[0].content)
+        assert 12345 in body.values()
+        assert usage == {"input_tokens": 11, "output_tokens": 22}
+
+    @pytest.mark.asyncio
+    async def test_defaults_unchanged(self, monkeypatch):
+        reqs = _sync_requests(monkeypatch, [httpx.Response(200, json=ANTHROPIC_OK)])
+        await call_llm("claude-sonnet-4", "sys", "hi", "k", provider="anthropic")
+        assert json.loads(reqs[0].content)["max_tokens"] == 4096

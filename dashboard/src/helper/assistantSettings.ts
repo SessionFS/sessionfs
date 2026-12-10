@@ -15,7 +15,7 @@ export const LIMITS = {
   toolSteps: { min: 1, max: 20 },
   toolCalls: { min: 1, max: 100 },
   toolFailures: { min: 1, max: 10 },
-  inputTokens: { min: 10_000, max: 1_000_000 },
+  inputTokens: { min: 100_000, max: 1_000_000 },
   orgInstructions: 4000,
   personalInstructions: 2000,
 } as const;

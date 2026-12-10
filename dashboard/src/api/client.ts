@@ -3999,6 +3999,103 @@ export function parseApiErrorBody(body: string, status: number): ParsedApiError 
   return { message: body };
 }
 
+// ── Auto-reviewer: review requests + personal runners (tk_732a749b92d94ff4) ──
+
+export type ReviewRequestStatus =
+  | 'queued'
+  | 'claimed'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'expired'
+  | 'superseded';
+
+export type ReviewVerdict = 'clean' | 'findings' | 'incomplete';
+
+export type ReviewFindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export interface ReviewFinding {
+  path: string;
+  line: number;
+  severity: ReviewFindingSeverity | string;
+  class?: string | null;
+  message: string;
+}
+
+export interface ReviewCoverage {
+  reviewed_files: string[];
+  skipped_files: { path: string; reason: string }[];
+  incomplete: boolean;
+  reason: string | null;
+}
+
+/** `GET /api/v1/me/review-requests` rows. */
+export interface ReviewRequestSummary {
+  id: string;
+  project_id: string;
+  ticket_id: string | null;
+  provider: 'github' | 'gitlab' | string;
+  repo: string;
+  pr_number: number | null;
+  head_sha: string;
+  base_sha: string | null;
+  /** The pull request's target branch, when known. */
+  base_ref?: string | null;
+  /** Reviewer persona name. */
+  profile: string;
+  instructions_version: number | string | null;
+  mode: string;
+  status: ReviewRequestStatus | string;
+  verdict: ReviewVerdict | string | null;
+  findings_count: number | null;
+  error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  completed_at: string | null;
+}
+
+/** `GET /api/v1/review-requests/{id}`. */
+export interface ReviewRequestDetail extends ReviewRequestSummary {
+  requester_user_id?: string;
+  budget_tokens: number | null;
+  budget_seconds: number | null;
+  lease_expires_at: string | null;
+  superseded_by_id: string | null;
+  findings: ReviewFinding[];
+  coverage: ReviewCoverage | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  /** Decimal string; null when the runner reported no cost. */
+  cost_usd: string | null;
+  cost_basis: string | null;
+}
+
+export interface ReviewRequestPage {
+  items: ReviewRequestSummary[];
+  has_more: boolean;
+  next_before: string | null;
+  next_before_id: string | null;
+}
+
+export interface CreateReviewRequestBody {
+  /** Reviewer persona name. */
+  profile: string;
+  ticket_id: string;
+}
+
+export interface ReviewRunner {
+  id: string;
+  name: string;
+  kind: string;
+  project_ids: string[];
+  status: 'active' | 'retired' | string;
+  last_seen_at: string | null;
+  created_at: string | null;
+  retired_at: string | null;
+}
+
 /** Query string for the eval/artifact list routes (drops unset values). */
 function evalQs(params: Record<string, string | number | boolean | undefined | null>): string {
   const sp = new URLSearchParams();
@@ -6336,6 +6433,28 @@ export function createApiClient(baseUrl: string, apiKey: string) {
         '/api/v1/me/for-you/collaboration/remind',
         { method: 'POST', body: JSON.stringify(body) },
       ),
+
+    // ── Auto-reviewer (tk_732a749b92d94ff4) ──
+    createReviewRequest: (projectId: string, body: CreateReviewRequestBody) =>
+      request<ReviewRequestDetail>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/review-requests`,
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+    listMyReviewRequests: (params: { limit?: number; before?: string; beforeId?: string } = {}) => {
+      const sp = new URLSearchParams();
+      if (params.limit) sp.set('limit', String(params.limit));
+      if (params.before && params.beforeId) {
+        sp.set('before', params.before);
+        sp.set('before_id', params.beforeId);
+      }
+      const qs = sp.toString();
+      return request<ReviewRequestPage>(`/api/v1/me/review-requests${qs ? `?${qs}` : ''}`);
+    },
+    getReviewRequest: (id: string) =>
+      request<ReviewRequestDetail>(`/api/v1/review-requests/${encodeURIComponent(id)}`),
+    listMyReviewRunners: () => request<{ runners: ReviewRunner[] }>('/api/v1/me/review-runners'),
+    retireReviewRunner: (id: string) =>
+      request<void>(`/api/v1/me/review-runners/${encodeURIComponent(id)}/retire`, { method: 'POST' }),
 
     // ── Share Links (v0.14.0) ──
     createShareLink: (sessionId: string, body: { expires_in_hours?: number; password?: string }) =>

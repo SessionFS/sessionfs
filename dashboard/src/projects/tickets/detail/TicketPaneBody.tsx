@@ -39,6 +39,7 @@ import { ActivityTab, type ActivityFilter } from './ActivityTab';
 import { ReviewTab } from './ReviewTab';
 import { ChildrenTab } from './ChildrenTab';
 import { JiraTab } from './JiraTab';
+import { RequestReviewButton } from '../../../reviews/RequestReviewButton';
 
 /* ── Ticket pane body ──
  *
@@ -505,6 +506,7 @@ function LoadedPane({
         onPriority={(v) => void setPriority(v)}
         canEditSchedule={canEditFields}
         onEditSchedule={editSchedule}
+        actions={<RequestReviewButton projectId={projectId} ticket={t} />}
         below={
           <>
             {reassigning && (

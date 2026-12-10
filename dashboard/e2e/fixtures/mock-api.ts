@@ -4,6 +4,7 @@ import * as loop from '../../src/projects/loop/fixtures';
 import * as wf from '../../src/projects/workflows/fixtures';
 import * as fy from '../../src/foryou/fixtures';
 import * as ev from '../../src/projects/evals/fixtures';
+import * as rv from '../../src/reviews/fixtures';
 
 export interface MockResult {
   status: number;
@@ -321,6 +322,20 @@ export function resolve(method: string, pathname: string): MockResult | null {
   }
   if (path === '/api/v1/transfers') return ok({ transfers: [] });
   if (path === '/api/v1/me/groups') return ok(d.myGroups);
+
+  // ── auto-reviewer (review requests + personal runners) ──
+  if (path === '/api/v1/me/review-runners') return ok({ runners: rv.reviewRunners });
+  if (path === '/api/v1/me/review-requests') {
+    return ok({ items: rv.reviewSummaries(d.PROJECT_ID, d.LINKED_TICKET_ID), has_more: false, next_before: null, next_before_id: null });
+  }
+  const reviewById = path.match(/^\/api\/v1\/review-requests\/([^/]+)$/);
+  if (reviewById) {
+    const r = rv.reviewSummaries(d.PROJECT_ID, d.LINKED_TICKET_ID).find((x) => x.id === decodeURIComponent(reviewById[1]));
+    return r ? ok(r) : notFound();
+  }
+  if (!get && /^\/api\/v1\/projects\/[^/]+\/review-requests$/.test(path)) {
+    return ok(rv.reviewQueued(d.PROJECT_ID, d.LINKED_TICKET_ID));
+  }
 
   // ── reminders ──
   if (path === '/api/v1/me/reminders') {

@@ -7348,6 +7348,9 @@ class PullRequest(Base):
         String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     branch: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Migration 143: the target branch (GitHub base.ref / GitLab
+    # target_branch); NULL when the provider didn't say.
+    base_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
     head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     merged_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -7526,6 +7529,9 @@ class ReviewRequest(Base):
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     head_sha: Mapped[str] = mapped_column(String(64), nullable=False)
     base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Migration 143: the PR's target branch, copied from pull_requests when a
+    # review is started from a ticket (the runner diffs from the merge base).
+    base_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
     profile: Mapped[str] = mapped_column(String(50), nullable=False)
     instructions_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"

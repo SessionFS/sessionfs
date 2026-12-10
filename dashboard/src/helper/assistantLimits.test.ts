@@ -61,7 +61,7 @@ describe('per-question limits (GitHub #143)', () => {
     };
     const draft = { ...draftFrom(original), ceiling_max_tool_calls: '30', ceiling_max_input_tokens: '2000000' };
     const { body, errors } = buildPatch(original, draft, new Set(), { org: true, instructionsLimit: 4000 });
-    expect(errors).toEqual({ ceiling_max_input_tokens: 'Enter a number from 10,000 to 1,000,000.' });
+    expect(errors).toEqual({ ceiling_max_input_tokens: 'Enter a number from 100,000 to 1,000,000.' });
     expect(body.settings).toEqual({ ceiling_max_tool_calls: 30 });
   });
 

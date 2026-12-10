@@ -29,9 +29,12 @@ from sessionfs.judge.agent_stream import (
 from sessionfs.server.db.models import HelperConfig, HelperConversation, HelperMessage
 from sessionfs.server.helper.keys import ResolvedLLM
 from sessionfs.server.helper.settings import (
+    _MIN_INPUT_TOKENS,
     HelperModelSettings,
     HelperSettingsPatch,
     effective_settings,
+    org_settings_view,
+    user_settings_view,
 )
 import sessionfs.server.routes.helper as helper_mod
 from tests.server.integration.test_helper_api import (
@@ -385,6 +388,127 @@ async def test_unknown_tool_is_a_missing_capability(
     body = resp.json()
     assert body["stop_reason"] == "missing_capability"
     assert "I don't have a tool for what was asked (send_email)" in body["stop_message"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_then_a_real_tool_is_a_full_answer(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    """The model asked for a tool that doesn't exist, then recovered with a
+    real one and answered: no missing-capability note, stop_reason stays."""
+    _user, key = await _make_user(db_session)
+
+    async def fake(*, execute_tool, **kwargs):
+        bad = ToolCall(id="c1", name="find_everything", arguments={})
+        yield ToolCallEvent(bad)
+        yield ToolResultEvent(bad, await execute_tool(bad))
+        good = ToolCall(id="c2", name="search_sessions", arguments={"query": "billing"})
+        yield ToolCallEvent(good)
+        yield ToolResultEvent(good, await execute_tool(good))
+        yield TextDelta("Nothing matched billing.")
+        yield Done("stop")
+
+    monkeypatch.setattr(helper_mod, "resolve_helper_llm", _fake_resolve())
+    monkeypatch.setattr(helper_mod, "run_agent", fake)
+    resp = await client.post(
+        "/api/v1/helper/turns", headers=_hdrs(key), json={"message": "billing?", "stream": False}
+    )
+    body = resp.json()
+    assert body["stop_reason"] == "stop"
+    assert "I don't have a tool" not in body["answer"]
+    assert not body.get("stop_message")
+
+
+@pytest.mark.asyncio
+async def test_unknown_and_real_tool_in_the_same_round_keep_the_note(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    """A real tool run alongside the unknown one (same round) is not a
+    recovery: the missing-capability note stays."""
+    _user, key = await _make_user(db_session)
+
+    async def fake(*, execute_tool, **kwargs):
+        bad = ToolCall(id="c1", name="send_email", arguments={})
+        good = ToolCall(id="c2", name="search_sessions", arguments={"query": "bob"})
+        yield ToolCallEvent(bad)
+        yield ToolCallEvent(good)
+        yield ToolResultEvent(bad, await execute_tool(bad))
+        yield ToolResultEvent(good, await execute_tool(good))
+        yield TextDelta("I couldn't email Bob.")
+        yield Done("stop")
+
+    monkeypatch.setattr(helper_mod, "resolve_helper_llm", _fake_resolve())
+    monkeypatch.setattr(helper_mod, "run_agent", fake)
+    resp = await client.post(
+        "/api/v1/helper/turns", headers=_hdrs(key), json={"message": "email bob", "stream": False}
+    )
+    body = resp.json()
+    assert body["stop_reason"] == "missing_capability"
+    assert "(send_email)" in body["stop_message"]
+
+
+@pytest.mark.asyncio
+async def test_settings_put_works_over_a_limit_saved_below_the_floor(
+    client: AsyncClient, db_session: AsyncSession
+):
+    user, key = await _make_user(db_session)
+    db_session.add(
+        HelperConfig(
+            id=f"hcfg_{uuid.uuid4().hex[:24]}",
+            scope="user",
+            user_id=user.id,
+            settings=json.dumps({"max_input_tokens": 20_000}),
+        )
+    )
+    await db_session.commit()
+    resp = await client.put(
+        "/api/v1/settings/helper", headers=_hdrs(key), json={"settings": {"max_tool_calls": 30}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["settings"]["max_input_tokens"] == _MIN_INPUT_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_a_limit_below_the_floor_is_accepted_and_raised(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """The API keeps accepting the older 10,000 minimum (no breaking change);
+    the saved value is the 100,000 floor."""
+    _user, key = await _make_user(db_session)
+    resp = await client.put(
+        "/api/v1/settings/helper", headers=_hdrs(key), json={"settings": {"max_input_tokens": 20_000}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["settings"]["max_input_tokens"] == _MIN_INPUT_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_lowest_input_limit_still_runs_a_tool_round(monkeypatch):
+    """At the floor, a worst-case first request (~46k tokens) still gets to
+    run its tools before the limit stops the question."""
+    calls: list[dict] = []
+    monkeypatch.setattr(agent_stream, "stream_chat", _always_tools(calls, usage=46_000))
+    ran: list[str] = []
+
+    async def execute_tool(call):
+        ran.append(call.id)
+        return ToolResult(call.id, "row")
+
+    events = await _run(execute_tool=execute_tool, max_steps=20, max_input_tokens=_MIN_INPUT_TOKENS)
+    assert ran, "no tool ran at the lowest allowed input limit"
+    assert events[-1].stop_reason == "input_token_cap"
+
+
+def test_stored_input_limits_below_the_floor_read_as_the_floor():
+    config = HelperConfig(
+        org_id="org_x",
+        settings=json.dumps({"max_input_tokens": 20_000, "ceiling_max_input_tokens": 10_000}),
+    )
+    org = org_settings_view(config)
+    assert org.max_input_tokens == _MIN_INPUT_TOKENS
+    assert org.ceiling_max_input_tokens == _MIN_INPUT_TOKENS
+    user = HelperConfig(user_id="u1", settings=json.dumps({"max_input_tokens": 50_000}))
+    assert user_settings_view(user).max_input_tokens == _MIN_INPUT_TOKENS
 
 
 def test_stop_note_hides_odd_tool_names():

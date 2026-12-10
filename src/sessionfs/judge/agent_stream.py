@@ -909,21 +909,29 @@ async def _stream_anthropic(
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
-    body: dict[str, Any] = {
-        "model": model,
-        "max_tokens": max_tokens,
-        "system": system,
-        "messages": _anthropic_messages(messages),
-        "stream": True,
-    }
-    # Anthropic rejects temperature and top_p together on current models:
-    # when the caller set top_p, it wins and temperature is not sent.
-    if top_p is not None:
-        body["top_p"] = top_p
-    elif temperature is not None:
-        body["temperature"] = temperature
-    if tools:
-        body["tools"] = _anthropic_tools(tools)
+    def build(drop: frozenset[str]) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": _anthropic_messages(messages),
+            "stream": True,
+        }
+        # Anthropic rejects temperature and top_p together on current models:
+        # when the caller set top_p, it wins and temperature is not sent.
+        # Newer models reject either one on its own ("deprecated for this
+        # model"): a rejected parameter is dropped, remembered per model and
+        # the request retried once.
+        # A caller-set top_p that the model rejects is dropped, never
+        # replaced by temperature: top_p always wins.
+        if top_p is not None:
+            if "top_p" not in drop:
+                body["top_p"] = top_p
+        elif temperature is not None and "temperature" not in drop:
+            body["temperature"] = temperature
+        if tools:
+            body["tools"] = _anthropic_tools(tools)
+        return body
 
     tool_blocks: dict[int, dict[str, str]] = {}
     input_tokens = 0
@@ -931,59 +939,75 @@ async def _stream_anthropic(
     stop_reason: str | None = None
     saw_message_stop = False
 
+    drop = _omitted_params(_ANTHROPIC_URL, model)
+
     async with _make_client(timeout) as client:
-        async with client.stream("POST", _ANTHROPIC_URL, json=body, headers=headers) as resp:
-            if resp.status_code >= 400:
-                await _raise_provider_error(resp, api_key)
-            async for data in _iter_sse_json(resp, max_response_bytes):
-                event_type = data.get("type")
-                if event_type == "error":
-                    _raise_stream_error(data.get("error"), api_key)
-                elif event_type == "message_start":
-                    message = data.get("message") or {}
-                    usage = message.get("usage") or {}
-                    input_tokens = usage.get("input_tokens", 0)
-                elif event_type == "content_block_start":
-                    block = data.get("content_block") or {}
-                    if block.get("type") == "tool_use":
-                        idx = data.get("index", 0)
-                        tool_blocks[idx] = {
-                            "id": block.get("id", ""),
-                            "name": block.get("name", ""),
-                            "buf": "",
+        for attempt in range(2):
+            body = build(drop)
+            async with client.stream("POST", _ANTHROPIC_URL, json=body, headers=headers) as resp:
+                if resp.status_code >= 400:
+                    error_body = await _read_error_body(resp)
+                    if attempt == 0:
+                        new_drop = _classify_param_error(resp.status_code, error_body) & {
+                            "temperature",
+                            "top_p",
                         }
-                elif event_type == "content_block_delta":
-                    delta = data.get("delta") or {}
-                    idx = data.get("index", 0)
-                    if delta.get("type") == "text_delta" and delta.get("text"):
-                        yield TextDelta(delta["text"])
-                    elif delta.get("type") == "input_json_delta":
-                        slot = tool_blocks.get(idx)
-                        if slot is not None and delta.get("partial_json"):
-                            slot["buf"] += delta["partial_json"]
-                elif event_type == "content_block_stop":
-                    idx = data.get("index", 0)
-                    slot = tool_blocks.pop(idx, None)
-                    if slot is not None:
-                        raw_args = slot["buf"].strip()
-                        arguments: dict[str, Any] = {}
-                        invalid_arguments = False
-                        try:
-                            arguments = json.loads(raw_args) if raw_args else {}
-                        except json.JSONDecodeError:
-                            invalid_arguments = True
-                        if not isinstance(arguments, dict):
-                            arguments = {}
-                        yield ToolCallEvent(
-                            ToolCall(slot["id"], slot["name"], arguments, invalid_arguments)
-                        )
-                elif event_type == "message_delta":
-                    usage = data.get("usage") or {}
-                    output_tokens = usage.get("output_tokens", 0)
-                    delta = data.get("delta") or {}
-                    stop_reason = delta.get("stop_reason")
-                elif event_type == "message_stop":
-                    saw_message_stop = True
+                        effective = new_drop - drop
+                        if effective and any(param in body for param in effective):
+                            drop = drop | new_drop
+                            _remember_omission(_ANTHROPIC_URL, model, drop)
+                            continue
+                    await _raise_provider_error(resp, api_key, body=error_body)
+                async for data in _iter_sse_json(resp, max_response_bytes):
+                    event_type = data.get("type")
+                    if event_type == "error":
+                        _raise_stream_error(data.get("error"), api_key)
+                    elif event_type == "message_start":
+                        message = data.get("message") or {}
+                        usage = message.get("usage") or {}
+                        input_tokens = usage.get("input_tokens", 0)
+                    elif event_type == "content_block_start":
+                        block = data.get("content_block") or {}
+                        if block.get("type") == "tool_use":
+                            idx = data.get("index", 0)
+                            tool_blocks[idx] = {
+                                "id": block.get("id", ""),
+                                "name": block.get("name", ""),
+                                "buf": "",
+                            }
+                    elif event_type == "content_block_delta":
+                        delta = data.get("delta") or {}
+                        idx = data.get("index", 0)
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            yield TextDelta(delta["text"])
+                        elif delta.get("type") == "input_json_delta":
+                            slot = tool_blocks.get(idx)
+                            if slot is not None and delta.get("partial_json"):
+                                slot["buf"] += delta["partial_json"]
+                    elif event_type == "content_block_stop":
+                        idx = data.get("index", 0)
+                        slot = tool_blocks.pop(idx, None)
+                        if slot is not None:
+                            raw_args = slot["buf"].strip()
+                            arguments: dict[str, Any] = {}
+                            invalid_arguments = False
+                            try:
+                                arguments = json.loads(raw_args) if raw_args else {}
+                            except json.JSONDecodeError:
+                                invalid_arguments = True
+                            if not isinstance(arguments, dict):
+                                arguments = {}
+                            yield ToolCallEvent(
+                                ToolCall(slot["id"], slot["name"], arguments, invalid_arguments)
+                            )
+                    elif event_type == "message_delta":
+                        usage = data.get("usage") or {}
+                        output_tokens = usage.get("output_tokens", 0)
+                        delta = data.get("delta") or {}
+                        stop_reason = delta.get("stop_reason")
+                    elif event_type == "message_stop":
+                        saw_message_stop = True
+            break
 
     if not saw_message_stop:
         raise ProviderError(502, "Provider stream ended before message_stop.")

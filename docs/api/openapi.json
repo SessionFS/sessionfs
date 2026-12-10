@@ -5565,6 +5565,18 @@
         "additionalProperties": false,
         "description": "Create a draft review. Either a target (repo/pr/head) or a ticket that\nhas a linked PR supplies the target.",
         "properties": {
+          "base_ref": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Ref"
+          },
           "base_sha": {
             "anyOf": [
               {
@@ -13054,6 +13066,38 @@
           }
         },
         "title": "PackageSettingsBody",
+        "type": "object"
+      },
+      "PacketRequest": {
+        "additionalProperties": false,
+        "description": "POST body for the packet: the changed paths travel in the body, never\nin the query string (long lists overflow proxy request lines, and paths\nwould land in access logs).",
+        "properties": {
+          "lease_epoch": {
+            "minimum": 1.0,
+            "title": "Lease Epoch",
+            "type": "integer"
+          },
+          "paths": {
+            "items": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "Paths",
+            "type": "array"
+          },
+          "runner_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Runner Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner_id",
+          "lease_epoch"
+        ],
+        "title": "PacketRequest",
         "type": "object"
       },
       "PageDetail": {
@@ -57664,7 +57708,7 @@
     },
     "/api/v1/review-requests/{request_id}/packet": {
       "get": {
-        "description": "The review packet, fenced on the caller's runner and lease.\n\n``paths`` is a comma-separated list of changed paths (capped at 500);\ncontext sections and KB claims are ranked by overlap with those paths.",
+        "description": "The review packet, fenced on the caller's runner and lease.\n\n``paths`` is a comma-separated list of changed paths (capped at 500);\ncontext sections and KB claims are ranked by overlap with those paths.\nKept for older runners: new runners POST the paths in the body.",
         "operationId": "get_review_packet_api_v1_review_requests__request_id__packet_get",
         "parameters": [
           {
@@ -57728,6 +57772,55 @@
           }
         },
         "summary": "Get Review Packet",
+        "tags": [
+          "review-requests"
+        ]
+      },
+      "post": {
+        "description": "The review packet, fenced on the caller's runner and lease, with the\nchanged paths (at most 500) in the JSON body. Same fences, ranking and\nDLP as the GET form.",
+        "operationId": "post_review_packet_api_v1_review_requests__request_id__packet_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PacketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Review Packet",
         "tags": [
           "review-requests"
         ]

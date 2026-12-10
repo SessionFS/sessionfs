@@ -36,6 +36,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sessionfs.git_refs import clean_branch_name
 from sessionfs.security.secrets import scan_dlp as scan_dlp_full
 from sessionfs.server.auth.dependencies import get_current_user
 from sessionfs.server.db.engine import get_db
@@ -89,6 +90,9 @@ _MAX_PACKET_PATHS = 500
 _MAX_PACKET_PATH = 512
 # Raw ``paths`` query bound: 500 paths of 512 chars plus a separator each.
 _MAX_PACKET_PATHS_RAW = _MAX_PACKET_PATHS * (_MAX_PACKET_PATH + 1)
+# A POSTed path longer than this is refused; longer than _MAX_PACKET_PATH is cut.
+_MAX_PACKET_PATH_IN = 4096
+_MAX_BASE_REF = 200
 _MAX_COVERAGE_FILES = 2000
 _MAX_COVERAGE_PATH = 512
 _MAX_COVERAGE_REASON = 500
@@ -344,9 +348,26 @@ class CreateReviewRequest(BaseModel):
     pr_number: int | None = Field(default=None, ge=1)
     head_sha: str | None = None
     base_sha: str | None = None
+    # The PR's target branch. A ticket-started review takes it from the
+    # linked PR when the provider recorded it.
+    base_ref: str | None = Field(default=None, max_length=_MAX_BASE_REF)
     mode: Literal["draft_for_me"] = "draft_for_me"
     budget_tokens: int | None = Field(default=None, ge=1, le=_MAX_BUDGET_TOKENS)
     budget_seconds: int | None = Field(default=None, ge=1, le=_MAX_BUDGET_SECONDS)
+
+
+class PacketRequest(BaseModel):
+    """POST body for the packet: the changed paths travel in the body, never
+    in the query string (long lists overflow proxy request lines, and paths
+    would land in access logs)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    runner_id: str = Field(min_length=1, max_length=64)
+    lease_epoch: int = Field(ge=1)
+    paths: list[Annotated[str, Field(max_length=_MAX_PACKET_PATH_IN)]] = Field(
+        default_factory=list, max_length=_MAX_PACKET_PATHS
+    )
 
 
 class ClaimReviewRequest(BaseModel):
@@ -419,6 +440,7 @@ def _req_summary(r: ReviewRequest) -> dict:
         "pr_number": r.pr_number,
         "head_sha": r.head_sha,
         "base_sha": r.base_sha,
+        "base_ref": r.base_ref,
         "profile": r.profile,
         "instructions_version": r.instructions_version,
         "mode": r.mode,
@@ -547,6 +569,70 @@ def _rank_context(
 
 
 # ── Packet assembly ────────────────────────────────────────────────────────
+
+
+# Bounds on the DLP policy block served to the runner.
+_MAX_PACKET_DLP_PATTERNS = 200
+_MAX_PACKET_DLP_REGEX = 2000
+_MAX_PACKET_DLP_ALLOWLIST = 500
+_MAX_PACKET_DLP_ALLOWLIST_ITEM = 500
+
+
+def _packet_dlp_block(policy: dict | None) -> dict[str, Any]:
+    """The DLP policy the runner must apply before every model call.
+
+    It is the same strictest-union policy that scans findings at finish
+    (never weaker than redacting secrets), reduced to JSON-safe, bounded
+    fields: mode, categories, custom patterns (name/regex/category/severity,
+    names already neutralised by the union) and the allowlist. A policy that
+    has to be cut short is marked ``truncated`` so the runner can refuse to
+    rely on it."""
+    base = policy if isinstance(policy, dict) else dict(_DEFAULT_FINDINGS_POLICY)
+    mode = base.get("mode") if base.get("mode") in ("warn", "redact", "block") else "redact"
+    categories = [
+        c for c in (base.get("categories") or ["secrets"]) if c in ("secrets", "phi")
+    ] or ["secrets"]
+    if "secrets" not in categories:
+        categories.insert(0, "secrets")
+    truncated = False
+    patterns: list[dict[str, str]] = []
+    raw_patterns = base.get("custom_patterns")
+    if isinstance(raw_patterns, list):
+        for p in raw_patterns:
+            if not isinstance(p, dict):
+                continue
+            regex = p.get("regex")
+            if not isinstance(regex, str) or not regex:
+                continue
+            if len(patterns) >= _MAX_PACKET_DLP_PATTERNS or len(regex) > _MAX_PACKET_DLP_REGEX:
+                truncated = True
+                continue
+            patterns.append(
+                {
+                    "name": str(p.get("name") or "custom")[:64],
+                    "regex": regex,
+                    "category": str(p.get("category") or "secret")[:32],
+                    "severity": str(p.get("severity") or "high")[:16],
+                }
+            )
+    allowlist: list[str] = []
+    raw_allow = base.get("allowlist")
+    if isinstance(raw_allow, list):
+        for a in raw_allow:
+            if not isinstance(a, str) or not a:
+                continue
+            if len(allowlist) >= _MAX_PACKET_DLP_ALLOWLIST or len(a) > _MAX_PACKET_DLP_ALLOWLIST_ITEM:
+                truncated = True
+                continue
+            allowlist.append(a)
+    return {
+        "enabled": True,
+        "mode": mode,
+        "categories": categories,
+        "custom_patterns": patterns,
+        "allowlist": allowlist,
+        "truncated": truncated,
+    }
 
 
 def _block(source: str, trust: str, content) -> dict[str, Any]:
@@ -690,6 +776,9 @@ async def _build_packet(
             "sessionfs", "trusted", request.instructions_version
         ),
         "changed_paths": _block("client", "untrusted", paths),
+        # The strictest-union DLP policy (the one finish scans findings with).
+        # The runner applies it to every prompt before any model call.
+        "dlp": _block("sessionfs", "trusted", _packet_dlp_block(policy)),
     }
     manifest = {
         "ticket": ticket_block["id"] if ticket_block else None,
@@ -802,6 +891,18 @@ async def create_review_request(
         body.head_sha,
         body.base_sha,
     )
+    base_ref: str | None = None
+    if body.base_ref is not None:
+        base_ref = clean_branch_name(body.base_ref)
+        if base_ref is None:
+            raise HTTPException(
+                422,
+                {
+                    "code": "invalid_base_ref",
+                    "error": "invalid_base_ref",
+                    "message": "base_ref must be a plain branch name",
+                },
+            )
 
     # Target: explicit target, else the ticket's newest linked PR. A mix of
     # both is ambiguous and refused — the ticket must be validated against
@@ -839,6 +940,10 @@ async def create_review_request(
         pr_number = pr.number
         head_sha = pr.head_sha
         base_sha = base_sha or None
+        # The runner reviews from the merge base with the target branch; a PR
+        # ingested without one leaves it NULL (the review is then marked
+        # incomplete rather than reviewing only the last commit silently).
+        base_ref = base_ref or clean_branch_name(pr.base_ref)
     else:
         raise HTTPException(
             422,
@@ -946,6 +1051,7 @@ async def create_review_request(
         pr_number=pr_number,
         head_sha=head_sha,
         base_sha=base_sha,
+        base_ref=base_ref,
         profile=profile,
         instructions_version=instructions_version,
         instructions_snapshot=snapshot,
@@ -1106,16 +1212,52 @@ async def get_review_packet(
     """The review packet, fenced on the caller's runner and lease.
 
     ``paths`` is a comma-separated list of changed paths (capped at 500);
-    context sections and KB claims are ranked by overlap with those paths."""
+    context sections and KB claims are ranked by overlap with those paths.
+    Kept for older runners: new runners POST the paths in the body."""
     r = await _load_own_request(db, request_id, user.id)
+    await _check_packet_fence(db, r, user.id, runner_id, lease_epoch)
 
+    # Refuse an over-long raw ``paths`` query before splitting it, so a client
+    # can't make the server split an unbounded string.
+    if len(paths) > _MAX_PACKET_PATHS_RAW:
+        raise HTTPException(
+            422,
+            {
+                "code": "paths_too_long",
+                "error": "paths_too_long",
+                "message": f"paths must be at most {_MAX_PACKET_PATHS_RAW} characters",
+            },
+        )
+    return await _serve_packet(db, r, user.id, runner_id, lease_epoch, paths.split(","))
+
+
+@router.post("/api/v1/review-requests/{request_id}/packet")
+async def post_review_packet(
+    request_id: str,
+    body: PacketRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The review packet, fenced on the caller's runner and lease, with the
+    changed paths (at most 500) in the JSON body. Same fences, ranking and
+    DLP as the GET form."""
+    r = await _load_own_request(db, request_id, user.id)
+    await _check_packet_fence(db, r, user.id, body.runner_id, body.lease_epoch)
+    return await _serve_packet(db, r, user.id, body.runner_id, body.lease_epoch, body.paths)
+
+
+async def _check_packet_fence(
+    db: AsyncSession, r: ReviewRequest, user_id: str, runner_id: str, lease_epoch: int
+) -> None:
+    """404 / 403 / 409 unless ``runner_id`` is the caller's active runner,
+    enrolled for the project, holding the request's unexpired lease."""
     # The packet is only served to the active runner that currently holds the
     # lease, and only while that runner is enrolled for the request's project.
     runner_row = (
         await db.execute(
             select(ReviewRunner).where(
                 ReviewRunner.id == runner_id,
-                ReviewRunner.owner_user_id == user.id,
+                ReviewRunner.owner_user_id == user_id,
                 ReviewRunner.status == "active",
             )
         )
@@ -1154,25 +1296,21 @@ async def get_review_packet(
             },
         )
 
-    # Refuse an over-long raw ``paths`` query before splitting it, so a client
-    # can't make the server split an unbounded string.
-    if len(paths) > _MAX_PACKET_PATHS_RAW:
-        raise HTTPException(
-            422,
-            {
-                "code": "paths_too_long",
-                "error": "paths_too_long",
-                "message": f"paths must be at most {_MAX_PACKET_PATHS_RAW} characters",
-            },
-        )
 
-    changed_paths = [
-        p.strip()[:_MAX_PACKET_PATH] for p in paths.split(",") if p.strip()
-    ]
+async def _serve_packet(
+    db: AsyncSession,
+    r: ReviewRequest,
+    user_id: str,
+    runner_id: str,
+    lease_epoch: int,
+    raw_paths: list[str],
+) -> dict:
+    changed_paths = [p.strip()[:_MAX_PACKET_PATH] for p in raw_paths if p and p.strip()]
     changed_paths = changed_paths[:_MAX_PACKET_PATHS]
 
-    project = await _get_project_or_404(r.project_id, db, user.id)
-    policy = await _findings_dlp_policy(db, user.id, project)
+    project = await _get_project_or_404(r.project_id, db, user_id)
+    now = _utcnow()
+    policy = await _findings_dlp_policy(db, user_id, project)
     changed_paths = [_dlp_scan_text(p, policy) for p in changed_paths]
     packet, manifest = await _build_packet(db, project, r, changed_paths, policy)
 

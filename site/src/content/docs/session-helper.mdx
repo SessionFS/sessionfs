@@ -180,7 +180,7 @@ Model settings live at two scopes — your own (`GET/PUT /api/v1/settings/helper
 | `grounding` | `strict` · `off` | `strict` |
 | `max_tool_calls` | 1–100 (integer) | 25 |
 | `max_consecutive_tool_failures` | 1–10 (integer) | 3 |
-| `max_input_tokens` | 10000–1000000 (integer) | 150000 |
+| `max_input_tokens` | 100000–1000000 (integer; lower values are raised to 100000) | 150000 |
 
 `grounding: strict` asks the model to name the source of every factual sentence and marks the ones without a source (see [How answers show their sources](#how-answers-show-their-sources)); `off` keeps only the citation-marker checks. It adds no extra model call.
 

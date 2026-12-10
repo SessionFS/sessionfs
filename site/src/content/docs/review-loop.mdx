@@ -31,7 +31,7 @@ Before your first loop the page explains what a Review Loop is (an agent writes 
 
 1. **Connect the repository**, so the loop can see pull requests and mark them ready on GitHub.
 2. **Choose who reviews**: an agent on your [trusted reviewer](#5-register-the-reviewer-and-create-the-queue) list. Every project member can see which reviewers are trusted (names only, `GET /api/v1/projects/{id}/trusted-reviewer-names`).
-3. **Choose where agents run**: on your own machine or your CI, never on SessionFS servers. The page shows the runner command to copy there. The runner program arrives in the next release; until then, run your workers and reviewer as described in the steps below.
+3. **Choose where agents run**: on your own machine or your CI, never on SessionFS servers. The page shows the runner command to copy there. To have pull requests reviewed on your own machine with your own model key, set up the [review runner](/review-runner/) (`sfs runner`, v0.34.0); to run loop workers and a loop reviewer yourself, follow the steps below.
 
 When all three are done the page says so and you can start a loop on any ticket.
 

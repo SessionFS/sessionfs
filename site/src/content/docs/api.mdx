@@ -334,6 +334,25 @@ Tier: **Team+** for every write below (including merge checks, release recording
 | GET | `/api/v1/orgs/{org_id}/delivery-webhooks/{provider}/status` | Bearer (org owner or admin) | Whether a secret exists, its last four characters and the inbound URL |
 | POST | `/api/v1/webhooks/github/{org_id}`, `/api/v1/webhooks/gitlab/{org_id}` | Provider signature or token | Inbound delivery webhooks. Unknown orgs and bad signatures get the same `401`; bodies over 1 MiB are refused |
 
+### Review requests (v0.33.0)
+
+Ask your personal [review runner](/review-runner/) for a draft review of a pull request or merge request at an exact commit. The runner reviews on your own machine with your own model key; SessionFS stores the request and the DLP-scanned findings and never receives code. User keys only: service keys are refused. Every route is scoped to the caller's own requests and runners. Community installations allow one active runner; Enterprise as many as the licence allows (`409 runner_limit`).
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | `/api/v1/projects/{project_id}/review-requests` | Bearer (user key) | Create (or reuse) a request: `profile`, plus `ticket_id` (a ticket with a linked PR) or a target (`repo`, `pr_number`, full `head_sha`, optional `provider` `github`/`gitlab`, `base_sha`, `base_ref`), optional `budget_tokens` (at most 2,000,000) and `budget_seconds` (at most 86,400). `base_ref` is the PR's target branch (v0.34.0); a ticket request takes it from the linked PR when recorded. The same head commit returns the existing request; a new commit replaces a pending one |
+| GET | `/api/v1/me/review-requests` | Bearer (user key) | Your requests, newest first (keyset paging with `before` and `before_id`, at most 100 per page) |
+| GET | `/api/v1/review-requests/{id}` | Bearer (user key) | One request with its draft findings, coverage and usage |
+| POST | `/api/v1/me/review-runners` | Bearer (user key) | Enrol a runner (`name`, `project_ids`). Idempotent: an existing active runner is returned |
+| GET | `/api/v1/me/review-runners` | Bearer (user key) | Your runners |
+| POST | `/api/v1/me/review-runners/{runner_id}/retire` | Bearer (user key) | Retire a runner; its claimed requests go back to the queue |
+| GET | `/api/v1/me/review-runners/{runner_id}/next` | Bearer (user key) | The oldest request this runner can claim. Poll with `If-None-Match`; no new work answers `304` |
+| POST | `/api/v1/review-requests/{id}/claim` | Bearer (user key) | Claim a request for a runner (`runner_id`); returns the lease |
+| POST | `/api/v1/review-requests/{id}/heartbeat` | Bearer (user key) | Extend the lease (`runner_id`, `lease_epoch`). `409` when the lease was lost |
+| POST | `/api/v1/review-requests/{id}/packet` | Bearer (user key) | The review packet (v0.34.0): JSON body `{runner_id, lease_epoch, paths}` with the changed paths (at most 500). Returns the ticket, rules, checklist, context and knowledge ranked by those paths, the pinned reviewer instructions, and the DLP policy the runner must apply before every model call (marked `truncated` if it had to be cut short, in which case the runner sends nothing). Only served to the active runner holding the lease |
+| GET | `/api/v1/review-requests/{id}/packet` | Bearer (user key) | The same packet with `runner_id`, `lease_epoch` and a comma-separated `paths` in the query. Kept for older runners; new runners use `POST` |
+| POST | `/api/v1/review-requests/{id}/finish` | Bearer (user key) | Post the result (`runner_id`, `lease_epoch`, `head_sha`, `verdict` `clean`/`findings`/`incomplete`, `findings`, `coverage`, token counts). Findings are DLP-scanned under the strictest policy of every org you belong to; secrets are always redacted |
+
 ### Workflow Templates (v0.29.9)
 
 Record-only [workflow templates](/workflows/): SessionFS stores templates, starts a review loop from one and computes the plan; your own orchestrator launches every agent. Reads need project read access (org templates: org members); template writes and starting a workflow are Review Loop writes (**Team+**).

@@ -1,0 +1,138 @@
+---
+title: "Review Runner"
+description: "Review pull requests on your own machine with your own model key. SessionFS queues the request and keeps the findings; it never receives your code."
+availability:
+  feature: review_requests
+  deployment: both
+---
+
+The review runner is a personal reviewer that runs on your own machine. You ask for a review of a pull request (or GitLab merge request) at an exact commit; the runner picks the request up, fetches only those commits, reviews the whole change with **your own model key**, and posts back findings anchored to files and lines. SessionFS stores the request and the DLP-scanned findings. It never receives your code and never runs a review on its own servers.
+
+The runner is `sfs runner`, part of the `sfs` CLI from v0.34.0. It needs git 2.29 or newer and a SessionFS server on 0.34.0 or newer.
+
+## Editions
+
+Review requests are on every plan. The open-source Community edition includes **one** active runner per installation. The Enterprise edition (the hosted cloud and licensed installs) allows as many runners as the licence allows. Enrolling a runner past the limit is refused (`runner_limit`). See [Editions](/self-hosted/#editions).
+
+## Set up a runner
+
+### 1. Install the CLI and sign in
+
+Install `sfs` (see [Installation](/installation/)) and sign in to your SessionFS server:
+
+```bash
+sfs auth login
+```
+
+### 2. Point the runner at your repository
+
+Map each project to a local clone or an `https://` git URL:
+
+```bash
+sfs runner repo set proj_abc123 ~/code/api
+# or
+sfs runner repo set proj_abc123 https://github.com/acme/api.git
+sfs runner repo list
+```
+
+Other transports (ssh, `git://`) are refused, and so are URLs with a user name or token in them (`https://user:token@…`). For a private `https://` source, put the token in `SFS_RUNNER_GIT_TOKEN` (and, for GitLab, `SFS_RUNNER_GIT_USER=oauth2`). The token is sent only as an authorization header for that source URL: never on the command line, never logged, never used for other hosts.
+
+### 3. Set your model key
+
+The runner calls your model provider with your key. The key is read from the environment, never written to the runner's configuration file and never sent to SessionFS.
+
+```bash
+export ANTHROPIC_API_KEY=...        # or the provider's usual variable
+# or, for any provider:
+export SFS_RUNNER_API_KEY=...
+export SFS_RUNNER_MODEL=claude-sonnet-5-5
+```
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SFS_RUNNER_MODEL` | Model the runner reviews with | `claude-sonnet-5-5` |
+| `SFS_RUNNER_PROVIDER` | Provider id (for example `anthropic`, `openai`). Unset: detected from the model name | detected |
+| `SFS_RUNNER_BASE_URL` | An OpenAI-compatible endpoint (LiteLLM, vLLM, Ollama, a gateway) | unset |
+| `SFS_RUNNER_API_KEY` | The model key. Unset: the provider's usual variable, such as `ANTHROPIC_API_KEY` | unset |
+| `SFS_RUNNER_GIT_TOKEN` | Token for fetching from an `https://` repository source | unset |
+| `SFS_RUNNER_GIT_USER` | User name paired with the git token (GitLab: `oauth2`) | `x-access-token` |
+| `SFS_RUNNER_CONFIG` | Path of the runner configuration file | `~/.sessionfs/runner.toml` |
+
+The configuration file (`~/.sessionfs/runner.toml`, mode 0600) holds the runner id, its projects, the repository map and optional `[model]` settings. See [Environment Variables](/environment/#review-runner-sfs-runner).
+
+### 4. Enrol and start
+
+```bash
+sfs runner enrol --project proj_abc123   # register this machine, review nothing yet
+sfs runner start --project proj_abc123   # review requests as they arrive
+```
+
+`sfs runner start` enrols if needed and keeps polling until Ctrl-C. An idle poll is a cheap `304`. `sfs runner once` reviews at most one waiting request and exits, which suits a scheduled job.
+
+| Command | Description |
+|---------|-------------|
+| `sfs runner start [--project P ...] [--name N] [--interval S]` | Enrol if needed, then review requests as they arrive |
+| `sfs runner once [--project P ...] [--name N]` | Review at most one waiting request, then exit |
+| `sfs runner enrol [--project P ...] [--name N]` | Register this machine without reviewing anything |
+| `sfs runner status` | Local configuration and the runner's server status |
+| `sfs runner list` | Your runners on the server |
+| `sfs runner retire [RUNNER_ID]` | Retire a runner (default: this machine's); its claimed requests go back to the queue |
+| `sfs runner repo set PROJECT SOURCE` / `repo list` | Map a project to a repository, or show the map |
+
+In the dashboard, **Settings → Review runners** shows these setup steps, your runners and your recent reviews.
+
+## Ask for a review
+
+- **Dashboard:** open a ticket with a linked pull request and choose **Review**. The review page groups findings by file and line and shows what was covered and the tokens used.
+- **CLI:** `sfs review request --ticket tk_…`, or `sfs review request --repo acme/api --pr 42 --head-sha <full sha>`. `sfs review list` and `sfs review show rvq_…` read them back. See [`sfs review`](/cli/#sfs-review).
+- **MCP:** `request_review`, `get_review_request`, `list_my_review_requests`. See [MCP Server](/mcp/#review-requests).
+
+Asking again for the same head commit returns the existing request; a new commit replaces a pending request for the same pull request. A request records the pull request's target branch (taken from GitHub and GitLab events, or passed with `--base-ref`) so the runner can review the whole change.
+
+## What is sent where
+
+| Where | What |
+|-------|------|
+| Your machine | The fetched commits, in a throwaway workspace deleted after each review |
+| Your model provider | The review prompt (after the DLP scan), sent with your key |
+| SessionFS | Changed file paths (DLP-scanned), the findings, what was covered and skipped, and token counts. Never code |
+
+For each request the runner fetches only the head commit and the base into a fresh temporary repository. Git runs with its own environment: no system or user git config, no inherited credentials or ssh agent, hooks, filters, submodules and credential helpers off, and no working tree is checked out. If the fetched head is not the requested commit, the review stops.
+
+SessionFS sends the runner a review packet: the ticket, project rules, the review checklist, relevant project context and knowledge, the reviewer instructions pinned when the review was asked for, and the DLP policy the runner must apply.
+
+## Data protection (DLP)
+
+Every prompt is scanned before it leaves your machine, under the strictest DLP policy of every organisation you belong to. Secrets are always redacted. In **BLOCK** mode the review stops before anything is sent to the model. If the policy is missing or could not be sent in full, nothing is sent either. Your organisation's custom patterns run in a separate, isolated process with a 30-second limit; a scan that runs over is treated like BLOCK. Findings are scanned again before they are posted. See [Tenancy and Isolation](/tenancy/#data-protection-dlp-per-organization) for how organisation policies combine.
+
+## How the review works
+
+- **The whole pull request.** The runner reviews from the merge base of the target branch and the head (like `git diff base...head`), so every commit in the pull request is covered and commits that landed on the target branch since are not shown as reverted.
+- **Priority order.** Changed files are reviewed in order: source code, then tests, then config, then docs, smaller changes first within each group. Binary, lock, vendored and generated files (API snapshots, generated indexes, minified files, files marked as generated), deletions, symlinks and submodules are skipped and listed in the coverage.
+- **Follow-up rounds.** The first round uses at most 60% of the token budget. The model may ask for up to five more files per round, for up to two more rounds.
+- **Findings.** A finding is kept only if its file exists at the head commit and its line is inside the file.
+
+## Budgets
+
+Each request has a token budget (default 200,000, at most 2,000,000) and a time budget (default 1,800 seconds, at most 86,400). Set them with `--budget-tokens` and `--budget-seconds` on `sfs review request`, or `budget_tokens` and `budget_seconds` on `request_review`. Only model calls that returned count against the token budget; a failed call costs nothing. Tokens are your provider's to bill: SessionFS never holds a model key.
+
+## Incomplete reviews
+
+A review that stops part-way (budget, time, a model error, a DLP block) keeps the findings already returned and is marked **incomplete**, with a plain sentence saying why and what was not covered. The terminal and the dashboard use the same words. Common reasons:
+
+| Reason | What it means |
+|--------|---------------|
+| The review reached its token or time budget | Raise the budget and ask again |
+| The pull request's base branch isn't known | Only the last commit was reviewed; pass `--base-ref` |
+| The base branch's shared history couldn't be found | The change was compared with the base directly |
+| Your data protection policy blocked something | Nothing was sent to the model |
+| Your runner has no repository set up for this project | Run `sfs runner repo set` |
+| SessionFS needs to be updated | The server is older than 0.34.0 |
+
+If a runner stops or crashes while holding a request, the request goes back to the queue once its lease lapses. Self-hosted installs should schedule the review-requests sweep (see [Scheduled sweeps](/self-hosted/#scheduled-sweeps)).
+
+## Related
+
+- [Worker Review Loop](/review-loop/): a writer agent, an independent trusted reviewer and a merge check.
+- [CLI Reference: `sfs runner`](/cli/#sfs-runner)
+- [REST API: Review requests](/api/#review-requests-v0330)
