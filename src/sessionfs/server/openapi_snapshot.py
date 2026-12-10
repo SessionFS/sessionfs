@@ -43,7 +43,22 @@ def build_openapi() -> dict[str, Any]:
     info = doc.get("info") or {}
     info.pop("version", None)
     doc["info"] = info
+    _drop_binary_format(doc)
     return doc
+
+
+def _drop_binary_format(node: Any) -> None:
+    """Newer FastAPI adds ``"format": "binary"`` next to ``contentMediaType``
+    on file uploads; older releases don't.  Both describe the same field, so
+    the snapshot leaves it out and stays the same whichever version built it."""
+    if isinstance(node, dict):
+        if "contentMediaType" in node and node.get("format") == "binary":
+            del node["format"]
+        for value in node.values():
+            _drop_binary_format(value)
+    elif isinstance(node, list):
+        for value in node:
+            _drop_binary_format(value)
 
 
 def render(doc: dict[str, Any]) -> str:

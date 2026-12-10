@@ -179,3 +179,16 @@ def test_check_mode_and_refusal(tmp_path, monkeypatch, capsys):
     assert snap.main(["--output", str(out), "--accept-breaking"]) == 0
     assert json.loads(out.read_text()) == new
     assert snap.main(["--check", "--output", str(out)]) == 0
+
+
+def test_binary_format_on_uploads_is_normalised():
+    """The snapshot doesn't change between FastAPI versions that do and don't
+    add format: binary to upload fields."""
+    from sessionfs.server.openapi_snapshot import _drop_binary_format
+
+    doc = {"a": {"contentMediaType": "application/octet-stream", "format": "binary", "type": "string"},
+           "b": [{"format": "binary", "type": "string"}]}
+    _drop_binary_format(doc)
+    assert doc["a"] == {"contentMediaType": "application/octet-stream", "type": "string"}
+    # Only upload fields (with contentMediaType) are touched.
+    assert doc["b"][0]["format"] == "binary"

@@ -94,6 +94,7 @@ from sessionfs.cli.cmd_resident import resident_app
 from sessionfs.cli.cmd_helper import helper_app
 from sessionfs.cli.cmd_loop import loop_app
 from sessionfs.cli.cmd_review import review_app
+from sessionfs.cli.cmd_runner import runner_app
 from sessionfs.cli.cmd_workflow import workflow_app
 from sessionfs.cli.cmd_eval import artifact_app, eval_app
 from sessionfs.cli.cmd_release import release_app
@@ -151,6 +152,9 @@ app.add_typer(loop_app, name="loop")
 
 # Register the personal auto-reviewer commands (Auto-reviewer P1)
 app.add_typer(review_app, name="review")
+
+# Register the personal review runner (Auto-reviewer P1b)
+app.add_typer(runner_app, name="runner")
 
 # Register the record-only workflow template commands (GitHub #120)
 app.add_typer(workflow_app, name="workflow")

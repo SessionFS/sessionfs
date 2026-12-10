@@ -8,6 +8,7 @@ import IntegrationsSection from './IntegrationsSection';
 import DataProtectionSection from './DataProtectionSection';
 import SyncSection from './SyncSection';
 import AssistantSection from './AssistantSection';
+import ReviewRunnersSection from '../reviews/ReviewRunnersSection';
 
 type SettingsSectionKey =
   | 'account'
@@ -15,6 +16,7 @@ type SettingsSectionKey =
   | 'integrations'
   | 'data-protection'
   | 'assistant'
+  | 'review-runners'
   | 'sync';
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string }[] = [
@@ -23,6 +25,7 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string }[] = [
   { key: 'integrations', label: 'Integrations' },
   { key: 'data-protection', label: 'Data protection' },
   { key: 'assistant', label: 'Assistant' },
+  { key: 'review-runners', label: 'Review runners' },
   { key: 'sync', label: 'Sync' },
 ];
 
@@ -102,6 +105,7 @@ export default function SettingsPage() {
           {section === 'integrations' && <IntegrationsSection />}
           {section === 'data-protection' && <DataProtectionSection />}
           {section === 'assistant' && <AssistantSection />}
+          {section === 'review-runners' && <ReviewRunnersSection />}
           {section === 'sync' && <SyncSection />}
         </div>
       </div>

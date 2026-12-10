@@ -1526,6 +1526,8 @@ async def _handle_pr_ingest(payload: dict, fence: tuple[str, int] | None = None)
         head = pr.get("head") or {}
         branch = head.get("ref") or ""
         head_sha = head.get("sha") or None
+        base = pr.get("base") or {}
+        base_ref = base.get("ref") if isinstance(base, dict) else None
         merged = bool(pr.get("merged"))
         state = "merged" if merged else ("closed" if pr.get("state") == "closed" else "open")
         title = _sanitize_text(pr.get("title") or "")
@@ -1551,6 +1553,7 @@ async def _handle_pr_ingest(payload: dict, fence: tuple[str, int] | None = None)
                 title=title,
                 state=state,
                 branch=branch,
+                base_ref=base_ref,
                 head_sha=head_sha,
                 merged_at=_parse_iso(pr.get("merged_at")),
                 merge_commit_sha=pr.get("merge_commit_sha") or None,

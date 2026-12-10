@@ -1254,3 +1254,358 @@ async def test_cycling_heads_stays_idempotent(client: AsyncClient, db_session: A
     again = await _create(client, key, project, head_sha=SHA1)
     assert again["id"] == ids[-1]
     assert again["status"] == "queued"
+
+
+async def test_packet_carries_strictest_dlp_policy(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """The packet hands the runner the strictest-union DLP policy so it can
+    redact (or refuse) before every model call."""
+    owner, key = await _make_user(db_session, "owner")
+    strict = Organization(
+        id=f"org_{uuid.uuid4().hex[:12]}",
+        name="Strict Org",
+        slug=f"strict-{uuid.uuid4().hex[:6]}",
+        tier="team",
+        seats_limit=10,
+        settings=json.dumps(
+            {
+                "dlp": {
+                    "enabled": True,
+                    "mode": "block",
+                    "categories": ["secrets", "phi"],
+                    "custom_patterns": [
+                        {
+                            "name": "internal_ticket",
+                            "regex": r"ACME-\d{6}",
+                            "category": "secret",
+                            "severity": "high",
+                        }
+                    ],
+                }
+            }
+        ),
+    )
+    db_session.add(strict)
+    await db_session.commit()
+    db_session.add(OrgMember(org_id=strict.id, user_id=owner.id, role="member"))
+    await db_session.commit()
+    # A personal project: the requester's other org still tightens the policy.
+    project = await _make_project(db_session, owner)
+
+    rid = (await _create(client, key, project))["id"]
+    runner_id = await _enrol(client, key, project)
+    epoch = await _claim(client, key, rid, runner_id)
+    resp = await client.get(
+        f"/api/v1/review-requests/{rid}/packet",
+        headers=_hdrs(key),
+        params={"runner_id": runner_id, "lease_epoch": epoch},
+    )
+    assert resp.status_code == 200, resp.text
+    block = resp.json()["packet"]["dlp"]
+    assert block["trust"] == "trusted" and block["source"] == "sessionfs"
+    dlp = block["content"]
+    assert dlp["mode"] == "block"
+    assert set(dlp["categories"]) == {"secrets", "phi"}
+    assert [p["regex"] for p in dlp["custom_patterns"]] == [r"ACME-\d{6}"]
+    # Custom pattern names from other orgs are relabelled by the union.
+    assert dlp["custom_patterns"][0]["name"] == "custom"
+    assert dlp["truncated"] is False
+    json.dumps(dlp)  # JSON-safe
+
+
+async def test_packet_dlp_default_redacts_secrets(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    rid = (await _create(client, key, project))["id"]
+    runner_id = await _enrol(client, key, project)
+    epoch = await _claim(client, key, rid, runner_id)
+    resp = await client.get(
+        f"/api/v1/review-requests/{rid}/packet",
+        headers=_hdrs(key),
+        params={"runner_id": runner_id, "lease_epoch": epoch},
+    )
+    assert resp.status_code == 200, resp.text
+    dlp = resp.json()["packet"]["dlp"]["content"]
+    assert dlp["mode"] == "redact"
+    assert "secrets" in dlp["categories"]
+
+
+# ── Packet over POST (paths in the body) ──────────────────────────────────
+
+
+async def test_packet_post_serves_paths_from_body(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """POST carries the changed paths in a JSON body (no query-string length
+    limit, no paths in access logs) and ranks context exactly like GET."""
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    project.context_document = (
+        "## Overview\nBilling and invoicing for the platform.\n\n"
+        "## Architecture\nCheckout and payment flow with card tokens.\n"
+    )
+    await db_session.commit()
+    rid = (await _create(client, key, project))["id"]
+    runner_id = await _enrol(client, key, project)
+    epoch = await _claim(client, key, rid, runner_id)
+
+    # 500 long paths: far more than a proxy's 8 KB request line would allow.
+    long_paths = [f"src/checkout/{'d' * 400}/payment_{i},x.py" for i in range(499)]
+    resp = await client.post(
+        f"/api/v1/review-requests/{rid}/packet",
+        headers=_hdrs(key),
+        json={
+            "runner_id": runner_id,
+            "lease_epoch": epoch,
+            "paths": ["src/checkout/payment.py", *long_paths],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert list(body["packet"]["context_sections"]["content"])[0] == "architecture"
+    paths = body["packet"]["changed_paths"]["content"]
+    assert len(paths) == 500
+    # A comma is just a character in a POSTed path.
+    assert paths[1].endswith("payment_0,x.py")
+    stored = (
+        await db_session.execute(select(ReviewRequest.packet_manifest).where(ReviewRequest.id == rid))
+    ).scalar_one()
+    assert json.loads(stored)["changed_paths"][0] == "src/checkout/payment.py"
+
+
+async def test_packet_post_shares_fences_and_limits(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    rid = (await _create(client, key, project))["id"]
+    runner_id = await _enrol(client, key, project)
+    epoch = await _claim(client, key, rid, runner_id)
+    url = f"/api/v1/review-requests/{rid}/packet"
+
+    stale = await client.post(
+        url, headers=_hdrs(key), json={"runner_id": runner_id, "lease_epoch": epoch + 1, "paths": []}
+    )
+    assert stale.status_code == 409 and _err(stale)["code"] == "lease_superseded"
+
+    unknown = await client.post(
+        url, headers=_hdrs(key), json={"runner_id": "rnr_nope", "lease_epoch": epoch, "paths": []}
+    )
+    assert unknown.status_code == 404
+
+    too_many = await client.post(
+        url,
+        headers=_hdrs(key),
+        json={"runner_id": runner_id, "lease_epoch": epoch, "paths": ["a.py"] * 501},
+    )
+    assert too_many.status_code == 422
+
+    extra = await client.post(
+        url,
+        headers=_hdrs(key),
+        json={"runner_id": runner_id, "lease_epoch": epoch, "paths": [], "x": 1},
+    )
+    assert extra.status_code == 422
+
+    # Nothing was stored by the refused calls.
+    stored = (
+        await db_session.execute(select(ReviewRequest.packet_manifest).where(ReviewRequest.id == rid))
+    ).scalar_one()
+    assert stored is None
+
+    ok = await client.post(
+        url, headers=_hdrs(key), json={"runner_id": runner_id, "lease_epoch": epoch, "paths": ["a.py"]}
+    )
+    assert ok.status_code == 200, ok.text
+    # The DLP block is served on POST too.
+    assert ok.json()["packet"]["dlp"]["content"]["categories"][0] == "secrets"
+
+
+# ── Base branch (merge-base reviews) ──────────────────────────────────────
+
+
+async def _ticket_with_pr(db_session: AsyncSession, project: Project, owner, *, base_ref: str | None) -> Ticket:
+    from sessionfs.server.db.models import PullRequest, TicketPrLink
+
+    ticket = Ticket(
+        id=f"tk_{uuid.uuid4().hex[:16]}",
+        project_id=project.id,
+        title="feature",
+        status="open",
+        kind="task",
+        priority="medium",
+        created_by_user_id=owner.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    pr = PullRequest(
+        id=f"pr_{uuid.uuid4().hex[:16]}",
+        project_id=project.id,
+        provider="github",
+        repo="acme/widgets",
+        number=7,
+        title="feature",
+        branch="feat/x",
+        base_ref=base_ref,
+        head_sha=SHA2,
+    )
+    db_session.add_all([ticket, pr])
+    await db_session.flush()
+    db_session.add(TicketPrLink(ticket_id=ticket.id, pr_id=pr.id, link_source="manual"))
+    await db_session.commit()
+    return ticket
+
+
+async def test_ticket_review_carries_the_prs_base_branch(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """A ticket-started review copies the linked PR's target branch so the
+    runner can diff from the merge base; claim, next and the packet all
+    carry it."""
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    ticket = await _ticket_with_pr(db_session, project, owner, base_ref="main")
+
+    resp = await client.post(
+        f"/api/v1/projects/{project.id}/review-requests",
+        headers=_hdrs(key),
+        json={"profile": "default", "ticket_id": ticket.id},
+    )
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+    assert created["base_ref"] == "main" and created["base_sha"] is None
+    rid = created["id"]
+    runner_id = await _enrol(client, key, project)
+
+    nxt = await client.get(f"/api/v1/me/review-runners/{runner_id}/next", headers=_hdrs(key))
+    assert nxt.json()["next"]["base_ref"] == "main"
+
+    claim = await client.post(
+        f"/api/v1/review-requests/{rid}/claim", headers=_hdrs(key), json={"runner_id": runner_id}
+    )
+    assert claim.json()["base_ref"] == "main"
+    packet = await client.post(
+        f"/api/v1/review-requests/{rid}/packet",
+        headers=_hdrs(key),
+        json={"runner_id": runner_id, "lease_epoch": claim.json()["lease_epoch"], "paths": []},
+    )
+    assert packet.json()["packet"]["request"]["content"]["base_ref"] == "main"
+
+
+async def test_ticket_review_without_known_base_has_none(
+    client: AsyncClient, db_session: AsyncSession
+):
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    ticket = await _ticket_with_pr(db_session, project, owner, base_ref=None)
+    resp = await client.post(
+        f"/api/v1/projects/{project.id}/review-requests",
+        headers=_hdrs(key),
+        json={"profile": "default", "ticket_id": ticket.id},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["base_ref"] is None
+
+
+async def test_explicit_base_ref_validated(client: AsyncClient, db_session: AsyncSession):
+    owner, key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    ok = await _create(client, key, project, base_ref="refs/heads/release/1.2")
+    assert ok["base_ref"] == "release/1.2"
+    for bad in ("../main", "-x", "main..x", "a b", "x.lock", "main@{1}"):
+        resp = await client.post(
+            f"/api/v1/projects/{project.id}/review-requests",
+            headers=_hdrs(key),
+            json=_request_body(project, head_sha=SHA2, base_ref=bad),
+        )
+        assert resp.status_code == 422, bad
+        assert _err(resp)["code"] == "invalid_base_ref"
+
+
+async def test_pr_upsert_records_and_keeps_base_ref(db_session: AsyncSession):
+    """Ingest stores the target branch; a later delivery without one keeps
+    it; a named base that isn't a plain branch name is never stored and
+    clears the old one."""
+    from sessionfs.server.db.models import PullRequest
+    from sessionfs.server.services import releases
+
+    owner, _key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+
+    async def upsert(**kw):
+        await releases.upsert_pull_request(
+            db_session,
+            project_id=project.id,
+            provider="github",
+            repo="acme/widgets",
+            number=9,
+            title="t",
+            branch="feat",
+            head_sha=SHA1,
+            **kw,
+        )
+        await db_session.commit()
+        return (
+            await db_session.execute(
+                select(PullRequest.base_ref).where(PullRequest.project_id == project.id)
+            )
+        ).scalar_one()
+
+    assert await upsert(base_ref="develop") == "develop"
+    assert await upsert() == "develop"
+    assert await upsert(base_ref="main") == "main"
+    # Retargeted to a branch name we can't use: the stale base is cleared
+    # (reviews are then marked base_unknown), never silently kept.
+    assert await upsert(base_ref="--upload-pack=x") is None
+    assert await upsert(base_ref="release/2") == "release/2"
+    assert await upsert(base_ref="   ") == "release/2"
+
+
+async def test_delivery_ingest_records_base_branch(db_session: AsyncSession):
+    from sessionfs.server.db.models import PullRequest
+    from sessionfs.server.services import delivery_ingest
+
+    owner, _key = await _make_user(db_session, "owner")
+    project = await _make_project(db_session, owner)
+    await delivery_ingest._ingest_github_pr(
+        db_session,
+        project,
+        "acme/widgets",
+        {
+            "pull_request": {
+                "number": 3,
+                "title": "t",
+                "state": "open",
+                "head": {"ref": "feat", "sha": SHA1},
+                "base": {"ref": "main", "sha": SHA2},
+            }
+        },
+    )
+    await delivery_ingest._ingest_gitlab_mr(
+        db_session,
+        project,
+        "acme/gitlab",
+        {
+            "object_attributes": {
+                "iid": 4,
+                "title": "t",
+                "state": "opened",
+                "source_branch": "feat",
+                "target_branch": "develop",
+                "last_commit": {"id": SHA1},
+            }
+        },
+    )
+    await db_session.commit()
+    rows = dict(
+        (
+            await db_session.execute(
+                select(PullRequest.number, PullRequest.base_ref).where(
+                    PullRequest.project_id == project.id
+                )
+            )
+        ).all()
+    )
+    assert rows == {3: "main", 4: "develop"}

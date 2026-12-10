@@ -61,6 +61,57 @@ def _resolve_project(project: str | None) -> tuple[str, str, str]:
     return api_url, api_key, _resolve_project_id(api_url, api_key, normalized)
 
 
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _names(items: list, limit: int = 5) -> str:
+    shown = [str(i) for i in items[:limit] if i is not None]
+    more = len(items) - len(shown)
+    text = ", ".join(shown)
+    return f"{text} and {more} more" if more > 0 else text
+
+
+def manifest_summary(m: dict) -> list[str]:
+    """The packet manifest (what the reviewer was given) in a few lines."""
+    lines: list[str] = []
+    persona = m.get("persona")
+    if persona:
+        version = m.get("persona_version")
+        lines.append(f"Reviewer: {persona}" + (f" (version {version})" if version is not None else ""))
+    ticket = m.get("ticket")
+    if ticket:
+        lines.append(
+            f"Ticket: {ticket}" + (", with its open review findings" if m.get("open_findings") else "")
+        )
+    if "static_rules" in m:
+        lines.append("Project rules: " + ("included" if m.get("static_rules") else "none"))
+    checklist = m.get("checklist")
+    if isinstance(checklist, list):
+        lines.append(
+            "Checklist: "
+            + (_count(len(checklist), "item") + f" ({_names(checklist)})" if checklist else "none")
+        )
+    sections = m.get("context_sections")
+    if isinstance(sections, list):
+        text = "Project context: " + (
+            _count(len(sections), "section") + f" ({_names(sections)})" if sections else "none"
+        )
+        used, budget = m.get("context_chars_used"), m.get("context_budget_chars")
+        if isinstance(used, int) and isinstance(budget, int):
+            text += f", {used:,} of {budget:,} characters"
+        lines.append(text)
+    claims = m.get("knowledge_claims")
+    if isinstance(claims, list):
+        lines.append("Knowledge base: " + (_count(len(claims), "claim") if claims else "none"))
+    paths = m.get("changed_paths")
+    if isinstance(paths, list):
+        lines.append(f"Changed files listed: {len(paths)}")
+    if m.get("truncated"):
+        lines.append("(Part of this summary was cut to fit the size limit.)")
+    return lines
+
+
 def _print_request(req: dict) -> None:
     status = req.get("status", "")
     verdict = req.get("verdict")
@@ -99,6 +150,12 @@ def review_request(
     profile: str = typer.Option("default", "--profile", help="Reviewer profile (persona name or 'default')."),
     provider: str = typer.Option("github", "--provider", help="github | gitlab"),
     base_sha: str | None = typer.Option(None, "--base-sha", help="Full base commit SHA."),
+    base_ref: str | None = typer.Option(
+        None,
+        "--base-ref",
+        help="Target branch of the PR (the runner reviews from its merge base). "
+        "With --ticket it defaults to the linked PR's target branch.",
+    ),
     project: str | None = typer.Option(None, "--project", help="Project id (proj_…) or git remote."),
     budget_tokens: int | None = typer.Option(None, "--budget-tokens", help="Token budget (≤ 2,000,000)."),
     budget_seconds: int | None = typer.Option(None, "--budget-seconds", help="Time budget in seconds (≤ 86400)."),
@@ -136,6 +193,8 @@ def review_request(
         )
         if base_sha:
             body["base_sha"] = base_sha.strip()
+    if base_ref:
+        body["base_ref"] = base_ref.strip()
     if budget_tokens is not None:
         body["budget_tokens"] = budget_tokens
     if budget_seconds is not None:
@@ -225,6 +284,7 @@ def review_list(
 @handle_errors
 def review_show(
     request_id: str = typer.Argument(..., help="Review request id (rvq_…)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the raw request as JSON."),
 ) -> None:
     """Show one review request, including its draft findings."""
     api_url, api_key = _get_api_config()
@@ -243,6 +303,9 @@ def review_show(
 
     req = asyncio.run(_fetch())
     if req is None:
+        return
+    if as_json:
+        console.print_json(json.dumps(req, sort_keys=True))
         return
     _print_request(req)
 
@@ -263,7 +326,7 @@ def review_show(
                 console.print(f"  [dim]{loc}[/dim]")
             console.print(f"  {f.get('message', '')}")
     packet = req.get("packet_manifest")
-    if packet:
-        console.print(
-            f"\n[dim]Packet manifest:[/dim] {json.dumps(packet, sort_keys=True)}"
-        )
+    if isinstance(packet, dict) and packet:
+        console.print("\n[bold]What the reviewer was given[/bold]")
+        for line in manifest_summary(packet):
+            console.print(f"  {line}", markup=False, soft_wrap=True)

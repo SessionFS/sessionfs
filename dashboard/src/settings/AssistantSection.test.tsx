@@ -114,7 +114,7 @@ describe('AssistantSection', () => {
     await user.type(tokens, '9');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(mutate).not.toHaveBeenCalled();
-    expect(tokens).toHaveAccessibleDescription(/Enter a number from 10,000 to 1,000,000/);
+    expect(tokens).toHaveAccessibleDescription(/Enter a number from 100,000 to 1,000,000/);
 
     await user.clear(tokens);
     await user.type(tokens, '200000');

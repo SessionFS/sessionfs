@@ -44,7 +44,17 @@ _HARD_MAX_TOOL_STEPS = 20
 # capped separately.
 _HARD_MAX_TOOL_CALLS = 100
 _HARD_MAX_TOOL_FAILURES = 10
-_MIN_INPUT_TOKENS = 10_000
+# The limit is checked before running tools against roughly twice the first
+# request (that request plus at least as much again), and the first request
+# alone can reach ~46k tokens: fixed rules, instructions, group context, every
+# tool schema and up to 24k tokens of history.  Below this floor a question
+# could stop before running a single tool.
+_MIN_INPUT_TOKENS = 100_000
+# The API still accepts values down to the older 10,000 floor (narrowing it
+# would break /api/v1 clients); anything below _MIN_INPUT_TOKENS is raised to
+# it when saved and when read.
+_ACCEPTED_MIN_INPUT_TOKENS = 10_000
+_INPUT_TOKEN_KEYS = ("max_input_tokens", "ceiling_max_input_tokens")
 _HARD_MAX_INPUT_TOKENS = 1_000_000
 DEFAULT_MAX_TOOL_CALLS = 25
 DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES = 3
@@ -59,7 +69,7 @@ ToolSteps = Annotated[int, Field(strict=True, ge=1, le=_HARD_MAX_TOOL_STEPS)]
 ToolCalls = Annotated[int, Field(strict=True, ge=1, le=_HARD_MAX_TOOL_CALLS)]
 ToolFailures = Annotated[int, Field(strict=True, ge=1, le=_HARD_MAX_TOOL_FAILURES)]
 InputTokens = Annotated[
-    int, Field(strict=True, ge=_MIN_INPUT_TOKENS, le=_HARD_MAX_INPUT_TOKENS)
+    int, Field(strict=True, ge=_ACCEPTED_MIN_INPUT_TOKENS, le=_HARD_MAX_INPUT_TOKENS)
 ]
 Temperature = Annotated[float, Field(ge=0, le=2)]
 TopP = Annotated[float, Field(ge=0, le=1)]
@@ -160,14 +170,29 @@ _NULLABLE_VALUE_KEYS = frozenset(
 
 
 def loads_settings(raw: str | None) -> dict[str, Any]:
-    """The stored explicit-settings dict (malformed JSON reads as empty)."""
+    """The stored explicit-settings dict (malformed JSON reads as empty).
+
+    Input limits saved under the older, lower floor read as the current
+    floor, so neither the read views nor a later merge-and-validate on PUT
+    fails on them.
+    """
     if not raw:
         return {}
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):
         return {}
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        return {}
+    return _raise_input_floor(value)
+
+
+def _raise_input_floor(settings: dict[str, Any]) -> dict[str, Any]:
+    for key in _INPUT_TOKEN_KEYS:
+        limit = settings.get(key)
+        if type(limit) is int and limit < _MIN_INPUT_TOKENS:
+            settings[key] = _MIN_INPUT_TOKENS
+    return settings
 
 
 def merge_settings(stored: dict[str, Any], patch: HelperSettingsPatch) -> dict[str, Any]:
@@ -179,7 +204,7 @@ def merge_settings(stored: dict[str, Any], patch: HelperSettingsPatch) -> dict[s
             merged.pop(key, None)
         else:
             merged[key] = value
-    return merged
+    return _raise_input_floor(merged)
 
 
 async def load_org_config(db: AsyncSession, org_id: str | None) -> HelperConfig | None:

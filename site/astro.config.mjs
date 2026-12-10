@@ -84,6 +84,7 @@ export default defineConfig({
             { label: 'Skills Marketplace', slug: 'skills-marketplace' },
             { label: 'Worker Review Loop', slug: 'review-loop' },
             { label: 'Review Loop Guarantees', slug: 'review-loop-guarantees' },
+            { label: 'Review Runner', slug: 'review-runner' },
             { label: 'Workflow Templates', slug: 'workflows' },
             { label: 'Evaluations and Lineage', slug: 'evals' },
             { label: 'Lineage Edge Types', slug: 'lineage' },

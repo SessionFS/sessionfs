@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-09
+
+**Auto-reviewer, first version: `sfs runner` reviews pull requests on your own machine with your own model key, and the dashboard can ask for a review.** SessionFS never receives your code and never runs a review. Migration 143. 149 MCP tools (unchanged).
+
+### Added
+- `sfs runner`, a personal review runner:
+  - `sfs runner start` keeps polling for review requests; `sfs runner once` takes one and stops; `sfs runner enrol` registers this machine without reviewing; `status`, `list`, `retire`; `sfs runner repo set|list` maps a repository to a local clone or https source.
+  - For each request it fetches only the requested commits into a throwaway repository with an isolated git environment (no user config, hooks, filters, submodules or credential helpers), checks the head commit, and reviews the whole pull request from its merge base with the target branch.
+  - It reviews with your model key and posts findings anchored to files and lines, plus what it covered, what it skipped and why, and the tokens it used.
+  - Every prompt is DLP-scanned under your organisations' strictest policy before it leaves the machine; BLOCK mode stops before anything is sent. Organisation custom patterns run in an isolated worker with a deadline.
+  - Changed files are reviewed in priority order (code, then tests, config, docs), and generated files such as API snapshots and indexes are skipped. The model can ask for more files in follow-up rounds within the request's token and time budget.
+  - A stop part-way through (budget, time, model error) keeps the findings already returned and marks the review incomplete, saying what was not covered.
+  - Community includes one runner; Enterprise as many as the licence allows.
+- `sfs review request|list|show` to ask for and read reviews from the command line.
+- Dashboard: a **Review** button on a ticket with a linked pull request; a review page with findings grouped by file and line, coverage and usage; **Settings → Review runners** with setup steps and recent reviews.
+- Review requests record the pull request's target branch (`base_ref`, migration 143), taken from GitHub and GitLab events or passed explicitly.
+- `POST /api/v1/review-requests/{id}/packet` takes the requested paths in a JSON body; the review packet carries the DLP policy the runner must apply.
+
+### Fixed
+- Current Claude models reject `temperature`; model calls (session helper, `sfs audit`, knowledge extraction, the review runner) now drop it and retry once, and remember that per model.
+- The session helper no longer adds "I don't have a tool for what was asked" to a complete answer when the model first tried a tool that doesn't exist and then answered with a real one.
+- The helper's lowest per-question input limit is now 100,000 tokens (was 10,000, which could stop a question before any tool ran). The API still accepts lower values and raises them to 100,000; saved lower values, including an org's `ceiling_max_input_tokens`, now read as 100,000.
+
+### Security
+- Dashboard `react-router` 7.18.7 (ReDoS and other advisories in 7.18.2).
+- The runner's console log escapes server-supplied text.
+
 ## [0.33.4] - 2026-11-29
 
 **The Review Loop page is rebuilt so anyone can tell what it is and what to do, and the basic review loop is now in the Community edition.** Migrations 140–142. MCP `start_review_loop` gains `implementer_persona` and per-ticket `existing_ticket_id` (149 tools, unchanged count).

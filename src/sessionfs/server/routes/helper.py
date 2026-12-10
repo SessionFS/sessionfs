@@ -2625,6 +2625,10 @@ async def _turn_events(
     tool_calls_run = 0
     failure_streak: list[tuple[str, str]] = []
     unknown_tools: list[str] = []
+    # Tool rounds: a tool call after a tool result starts the next round.
+    tool_round = 0
+    unknown_round = -1
+    results_since_call = False
 
     try:
         # Read the prior thread, then commit this turn's user message (stored
@@ -3034,6 +3038,9 @@ async def _turn_events(
                             if delta_out:
                                 yield {"type": "text", "delta": delta_out}
                         elif isinstance(event, ToolCallEvent):
+                            if results_since_call:
+                                tool_round += 1
+                                results_since_call = False
                             # Text held back as a possible marker (or an
                             # unfinished sentence) belongs before the tool
                             # call, not after it.
@@ -3049,10 +3056,19 @@ async def _turn_events(
                         elif isinstance(event, ToolResultEvent):
                             # Tool results only come between model steps.
                             step_break_pending = True
+                            results_since_call = True
                             if not event.result.not_run:
                                 tool_calls_run += 1
                                 if event.call.name not in known_tools:
                                     unknown_tools.append(_safe_tool_name(event.call.name))
+                                    unknown_round = tool_round
+                                elif unknown_tools and tool_round > unknown_round:
+                                    # A real tool ran in a LATER round than the
+                                    # unknown one: the model moved on, so the
+                                    # earlier request no longer means the answer
+                                    # is missing a part.  A real tool in the same
+                                    # round as the unknown one clears nothing.
+                                    unknown_tools.clear()
                                 if event.result.is_error:
                                     failure_streak.append(
                                         (

@@ -1940,19 +1940,20 @@ Only runs with a `reported` or `estimated` cost basis add dollars; `plan` and `u
 
 ## `sfs review`
 
-Ask your personal reviewer for a draft review of a pull request or merge request at an exact commit. A runner you enrol serves the request on your own machine with your own model key; SessionFS stores only the request and the DLP-scanned findings, never receives code and never runs a review itself. The runner program ships in a later release; until then a runner talks to the API under `/api/v1/me/review-runners` directly. Community installations allow one active runner. From v0.33.0.
+Ask your personal reviewer for a draft review of a pull request or merge request at an exact commit. A runner you enrol serves the request on your own machine with your own model key; SessionFS stores only the request and the DLP-scanned findings, never receives code and never runs a review itself. The runner is [`sfs runner`](#sfs-runner) (v0.34.0); see [Review Runner](/review-runner/). Community installations allow one active runner. From v0.33.0.
 
 The project comes from `--project`, or from the current repository's `origin` remote.
 
 | Command | Description |
 |---------|-------------|
-| `sfs review request (--ticket TICKET_ID \| --repo OWNER/REPO --pr N --head-sha SHA) [--profile NAME] [--provider github\|gitlab] [--base-sha SHA] [--project ID_OR_REMOTE] [--budget-tokens N] [--budget-seconds N]` | Create (or reuse) a review request. `--ticket` takes the target from the ticket's linked PR. Requesting the same head commit again returns the existing request; a new commit replaces a pending request for the same PR and profile |
+| `sfs review request (--ticket TICKET_ID \| --repo OWNER/REPO --pr N --head-sha SHA) [--profile NAME] [--provider github\|gitlab] [--base-sha SHA] [--base-ref BRANCH] [--project ID_OR_REMOTE] [--budget-tokens N] [--budget-seconds N]` | Create (or reuse) a review request. `--ticket` takes the target from the ticket's linked PR. Requesting the same head commit again returns the existing request; a new commit replaces a pending request for the same PR and profile |
 | `sfs review list [--limit N] [--before ISO] [--before-id ID]` | Your review requests, newest first (at most 100 per page, default 20) |
-| `sfs review show REQUEST_ID` | One request (`rvq_…`), including its draft findings |
+| `sfs review show REQUEST_ID [--json]` | One request (`rvq_…`), including its draft findings and a short summary of what the reviewer was given |
 
 | Option | Type | Description |
 |--------|------|-------------|
 | `--head-sha` | string | Full 40- or 64-character head commit SHA |
+| `--base-ref` | string | Target branch of the PR (for example `main`), so the runner can review the whole PR from its merge base. With `--ticket` it defaults to the branch recorded for the linked PR (v0.34.0) |
 | `--profile` | string | Reviewer profile: a persona name or `default` (default `default`) |
 | `--budget-tokens` | integer | Token budget, at most 2,000,000 |
 | `--budget-seconds` | integer | Time budget in seconds, at most 86400 |
@@ -1963,6 +1964,31 @@ sfs review show rvq_…
 ```
 
 MCP: `request_review`, `get_review_request`, `list_my_review_requests`.
+
+---
+
+## `sfs runner`
+
+Run your personal reviewer on this machine (v0.34.0). The runner polls for your review requests, fetches only the requested commits into a temporary repository, reviews the whole pull request from its merge base with your own model key, and posts back findings, coverage and token usage. SessionFS never receives code: only paths, findings and counts. Needs git 2.29 or newer and a SessionFS server on 0.34.0 or newer. Community installations allow one active runner; Enterprise as many as the licence allows. See [Review Runner](/review-runner/).
+
+| Command | Description |
+|---------|-------------|
+| `sfs runner start [--project P ...] [--name N] [--interval S]` | Enrol if needed, then review requests as they arrive until Ctrl-C or SIGTERM. Projects default to the ones in the repository map |
+| `sfs runner once [--project P ...] [--name N]` | Enrol if needed, review at most one waiting request, then exit (exit code 0 also when nothing is waiting) |
+| `sfs runner enrol [--project P ...] [--name N]` | Register this machine's runner for the given projects without reviewing anything |
+| `sfs runner status` | Local configuration (runner id, projects, model, whether keys are set, mapped repositories) and the runner's server status |
+| `sfs runner list` | Your runners on the server |
+| `sfs runner retire [RUNNER_ID]` | Retire a runner (default: this machine's); its claimed requests go back to the queue |
+| `sfs runner repo set PROJECT SOURCE` | Map a project to a local repository path or an `https://` git URL. ssh, `git://` and URLs with credentials in them are refused; use `SFS_RUNNER_GIT_TOKEN` |
+| `sfs runner repo list` | Show the project-to-repository map |
+
+Configuration lives in `~/.sessionfs/runner.toml` (mode 0600). The model key is never written there: set `SFS_RUNNER_API_KEY` or the provider's usual variable (see [Environment Variables](/environment/#review-runner-sfs-runner)). Every prompt is DLP-scanned under your organisations' strictest policy before it leaves the machine; in BLOCK mode nothing is sent. A review that stops part-way keeps the findings already returned and is marked incomplete, saying what was not covered.
+
+```bash
+sfs runner repo set proj_abc123 ~/code/api
+export ANTHROPIC_API_KEY=...
+sfs runner start --project proj_abc123
+```
 
 ---
 

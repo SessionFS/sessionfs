@@ -150,7 +150,8 @@ SessionFS converts between native formats automatically — message roles, tool 
 | `sfs org delivery-webhook rotate\|status` | Per-org GitHub and GitLab webhooks for pull requests, releases and deploys (Team+) |
 | `sfs agent replay\|compare` | Re-run a recorded agent run with an edited prompt or context, and compare two runs side by side |
 | `sfs agent feedback add\|list\|summary` | Record and summarize whether agent work was useful (Team+) |
-| `sfs review request\|list\|show` | Ask your personal reviewer for a draft review of a PR/MR at an exact commit; a runner on your own machine serves it (server side in this release) |
+| `sfs review request\|list\|show` | Ask your personal reviewer for a draft review of a PR/MR at an exact commit; a runner on your own machine serves it |
+| `sfs runner start\|once\|enrol\|status\|list\|retire\|repo` | Run your personal reviewer on this machine: fetches only the requested commits, reviews them with your own model key and posts back DLP-scanned findings (code never goes to SessionFS) |
 | `sfs resident run\|health` | Run an operator-hosted resident reviewer or implementer against a work queue |
 | `sfs helper ask "..." [--project ID] [--session ID ...] [--conversation ID] [--no-stream] [--json]` | Ask the session helper over sessions you can read, streaming the answer to your terminal (Enterprise, BYOK) |
 | `sfs helper conversations list\|show\|delete` | List, inspect, and delete your helper conversations |
@@ -282,6 +283,8 @@ Sessions are stored as `.sfs` directories:
 All file paths are relative to workspace root. Sessions are append-only — conflict resolution appends both sides rather than merging.
 
 ## Status
+
+**v0.34.0 — Public Beta.** 13759 backend tests + 2580 dashboard tests passing. Database migrations 001–143 (067 and 068 unused). 149 MCP tools. **Auto-reviewer, first version:** `sfs runner` reviews pull requests on your own machine with your own model key and posts back DLP-scanned findings with what it covered and what it skipped; SessionFS never receives your code. The dashboard has a Review button on tickets with a linked pull request, a review page and Settings → Review runners. Current Claude models work again for the session helper and audits (they refuse `temperature`).
 
 **v0.33.4 — Public Beta.** 13396 backend tests + 2546 dashboard tests passing. Database migrations 001–142 (067 and 068 unused). 149 MCP tools. The Review Loop page is rebuilt so anyone can tell what it is and what to do: a first visit that explains it and sets it up, a Work tab that only shows what needs you (out of budget, ready to merge, no change yet), a plain-sentence story of each change, and Insights with your checklist. The basic review loop is now in the Community edition.
 

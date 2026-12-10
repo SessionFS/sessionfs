@@ -31,6 +31,8 @@ from typing import Any
 from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sessionfs.git_refs import clean_branch_name
+
 from sessionfs.server.db.models import (
     AgentRun,
     Deployment,
@@ -240,6 +242,7 @@ async def upsert_pull_request(
     external_url: str | None = None,
     body: str = "",
     provider_updated_at: datetime | None = None,
+    base_ref: str | None = None,
 ) -> dict[str, Any]:
     """Insert or update a PR, then auto-link its tickets. Idempotent.
 
@@ -253,6 +256,7 @@ async def upsert_pull_request(
     state = (state or "").strip().lower()
     repo = clean_str(repo, _MAX_REPO).lower()
     branch = clean_str(branch, _MAX_BRANCH)
+    base_named = isinstance(base_ref, str) and bool(base_ref.strip())
     title = clean_str(title, _MAX_TITLE)
     if provider_updated_at is not None and provider_updated_at.tzinfo is None:
         provider_updated_at = provider_updated_at.replace(tzinfo=timezone.utc)
@@ -268,6 +272,9 @@ async def upsert_pull_request(
         "state": state,
         "author_user_id": author_user_id,
         "branch": branch,
+        # The target branch, only when it is a plain branch name (it is put
+        # into a git refspec by the review runner).
+        "base_ref": clean_branch_name(base_ref),
         "head_sha": clean_str(head_sha, _MAX_SHA) or None,
         "merged_at": merged_at,
         "merge_commit_sha": clean_str(merge_commit_sha, _MAX_SHA) or None,
@@ -290,6 +297,15 @@ async def upsert_pull_request(
             "state": stmt.excluded.state,
             "author_user_id": stmt.excluded.author_user_id,
             "branch": stmt.excluded.branch,
+            # A delivery that doesn't name the base keeps the stored one. A
+            # delivery that names one we can't use (a retarget to a branch
+            # name clean_branch_name refuses) clears it, so a review is
+            # marked base_unknown instead of diffing against a stale base.
+            "base_ref": (
+                stmt.excluded.base_ref
+                if base_named
+                else func.coalesce(stmt.excluded.base_ref, PullRequest.base_ref)
+            ),
             "head_sha": stmt.excluded.head_sha,
             "merged_at": stmt.excluded.merged_at,
             "merge_commit_sha": stmt.excluded.merge_commit_sha,

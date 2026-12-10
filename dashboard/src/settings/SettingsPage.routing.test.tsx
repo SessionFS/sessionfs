@@ -39,6 +39,7 @@ vi.mock('./DataProtectionSection', () => ({ default: () => <div>data-protection-
 vi.mock('./IntegrationsSection', () => ({ default: () => <div>integrations-stub</div> }));
 vi.mock('./SyncSection', () => ({ default: () => <div>sync-stub</div> }));
 vi.mock('./AssistantSection', () => ({ default: () => <div>assistant-stub</div> }));
+vi.mock('../reviews/ReviewRunnersSection', () => ({ default: () => <div>review-runners-stub</div> }));
 
 function LocationProbe() {
   const loc = useLocation();
@@ -85,6 +86,11 @@ describe('SettingsPage section routing', () => {
     expect(screen.queryByText('a@example.com')).not.toBeInTheDocument();
   });
 
+  it('renders Review runners at /settings/review-runners', async () => {
+    renderAt('/settings/review-runners');
+    expect(await screen.findByText('review-runners-stub')).toBeInTheDocument();
+  });
+
   it('shows the Preferences appearance control at /settings/preferences', async () => {
     renderAt('/settings/preferences');
     expect(await screen.findByText('Appearance')).toBeInTheDocument();
@@ -113,7 +119,7 @@ describe('SettingsPage section routing', () => {
     expect(screen.getByTestId('loc')).toHaveTextContent('/settings/sync');
   });
 
-  it('lists the six user-facing sections', async () => {
+  it('lists the seven user-facing sections', async () => {
     renderAt('/settings/account');
     await screen.findByText('a@example.com');
     const nav = screen.getByRole('navigation', { name: /settings sections/i });
@@ -123,6 +129,7 @@ describe('SettingsPage section routing', () => {
       'Integrations',
       'Data protection',
       'Assistant',
+      'Review runners',
       'Sync',
     ]);
   });

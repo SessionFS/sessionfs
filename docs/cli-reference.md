@@ -3212,7 +3212,7 @@ sfs agent feedback summary [--persona NAME] [--since ISO] [--format text|json]
 
 ## `sfs review` (v0.33.0)
 
-Ask your personal reviewer for a draft review of a pull request or merge request at an exact commit. A runner you enrol serves the request on your own machine with your own model key; SessionFS stores only the request and the DLP-scanned findings and never receives code. The runner program itself ships in a later release; until then a runner talks to the API under `/api/v1/me/review-runners` directly. Community installations allow one active runner.
+Ask your personal reviewer for a draft review of a pull request or merge request at an exact commit. A runner you enrol serves the request on your own machine with your own model key; SessionFS stores only the request and the DLP-scanned findings and never receives code. The runner is `sfs runner` (below). Community installations allow one active runner.
 
 The project comes from `--project`, or from the current repository's `origin` remote.
 
@@ -3229,6 +3229,7 @@ Create (or reuse) a review request. Give either `--ticket` for a ticket with a l
 | `--profile TEXT` | Reviewer profile: a persona name or `default` (default `default`) |
 | `--provider TEXT` | `github` or `gitlab` (default `github`) |
 | `--base-sha TEXT` | Full base commit SHA |
+| `--base-ref TEXT` | Target branch of the PR (for example `main`). With `--ticket` it defaults to the target branch recorded for the linked PR |
 | `--project TEXT` | Project id (`proj_…`) or git remote |
 | `--budget-tokens INTEGER` | Token budget (at most 2,000,000) |
 | `--budget-seconds INTEGER` | Time budget in seconds (at most 86400) |
@@ -3249,7 +3250,43 @@ List your review requests, newest first.
 
 ### `sfs review show <request_id>`
 
-Show one review request (`rvq_…`), including its draft findings.
+Show one review request (`rvq_…`), including its draft findings and a short summary of what the reviewer was given (reviewer, ticket, rules, checklist, context, knowledge claims, changed files).
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Print the raw request as JSON (including the full packet manifest) |
+
+## `sfs runner`
+
+Run your personal reviewer on this machine. The runner polls for your review requests, fetches only the requested commits into a temporary bare repository, sends a review prompt to your model provider with your own key and posts back findings, coverage and estimated token usage. SessionFS never receives code: only paths, findings and counts.
+
+| Command | Description |
+|---------|-------------|
+| `sfs runner start [--project P ...] [--name N] [--interval S]` | Enrol (if needed) for the given projects, then review requests as they arrive until Ctrl-C or SIGTERM. Projects default to the ones in the repository map. Polls with an ETag, so an idle poll is a cheap 304. Needs git 2.29 or newer and a SessionFS server 0.34.0 or newer (against an older server nothing is sent to the model, the runner says so and the review finishes as incomplete, `server_too_old` or `dlp_policy_incomplete`). |
+| `sfs runner enrol [--project P ...] [--name N]` | Enrol this machine's runner for the given projects without reviewing anything. |
+| `sfs runner once [--project P ...] [--name N]` | Enrol if needed (same flags as `start`), review at most one waiting request, then exit (exit code 0 also when nothing is waiting). |
+| `sfs runner status` | Local configuration (runner id, projects, model, whether keys are set, mapped repositories) and the runner's server status. |
+| `sfs runner list` | Your runners on the server. |
+| `sfs runner retire [RUNNER_ID]` | Retire a runner (default: this machine's). Its claimed requests go back to the queue. |
+| `sfs runner repo set PROJECT SOURCE` | Map a project to a local repository path or an `https://` git URL. Other transports (ssh, `git://`) and URLs with a user name or token in them (`https://user:token@…`) are refused; use `SFS_RUNNER_GIT_TOKEN`. |
+| `sfs runner repo list` | Show the project → repository map. |
+
+Configuration lives in `~/.sessionfs/runner.toml` (mode 0600; `SFS_RUNNER_CONFIG` overrides the path). The model key is never written there: set `SFS_RUNNER_API_KEY` or the provider's usual variable (for example `ANTHROPIC_API_KEY`).
+
+How a review runs:
+
+- **Workspace.** A fresh temporary directory per request, deleted on success, failure, Ctrl-C and SIGTERM. A live workspace holds a lock for its whole life; when the runner starts it removes workspaces older than an hour whose lock is free (left by a killed runner), never one another runner is still using. Git runs with its own environment (no system or user git config, no inherited credentials or ssh agent, hooks and credential helpers disabled), fetches only the head commit and the base (the base commit, or the tip of the PR's target branch) with `--depth`, no tags and no submodules, and never checks out a working tree, so filters, hooks and LFS never run. The fetched head must equal the requested sha, otherwise the request finishes as incomplete (`head_unavailable`).
+- **Whole pull request.** The diff runs from the merge base of the base and the head to the head (like `git diff base...head`), so every commit of the PR is reviewed and commits that landed on the target branch since are not shown as reverted. The runner deepens the fetched history step by step, up to 500 commits, to find the merge base. Fetching, deepening and building the change list share one 30-minute deadline (every git timeout is taken from it); when it runs short, deepening stops and the review is marked incomplete (`merge_base_unknown`). A lost lease kills any running git command. If none is found within that bound it compares with the base commit directly and marks the review incomplete (`merge_base_unknown`). If the request has no base at all (no base sha, and no target branch recorded for the PR) only the last commit is reviewed and the review is marked incomplete (`base_unknown`).
+- **Packet.** Changed files come from that diff. Binary, lock, generated and vendored files, deletions, symlinks and submodules are skipped and listed in the coverage. Generated includes API snapshots (`openapi.json`), generated indexes (`*docs_index.json`), snapshots, minified files and any file whose first lines say it is generated (`@generated`, `DO NOT EDIT`, `Code generated`). The rest is taken in priority order: source code first, then tests, then config, then docs, with smaller diffs first within each group. Per-file and total size caps cut the rest short and mark the review incomplete, and the first round uses at most 60% of the token budget so there is room left for the files the model asks for (files left out for this are listed as `token budget`). The SessionFS packet (ticket, rules, checklist, ranked context, pinned reviewer instructions and the DLP policy) is fetched with a POST carrying the changed paths in the body; the paths are DLP-scanned for secrets first.
+- **Model.** Everything except the pinned reviewer instructions is wrapped as delimited, neutralised data. The strictest-union DLP policy runs on the whole prompt before every model call: secrets are always redacted, and in BLOCK mode the review stops before anything is sent. A missing or truncated policy stops the review before anything is sent (`dlp_policy_incomplete`). Your organisation's custom DLP patterns run in a separate, isolated Python process (no access to the directory the runner was started from and none of its keys in the environment) with a 30-second limit per scan; a scan that runs over is treated like BLOCK (`dlp_timeout`). The model may ask for up to five more files per round, for at most two extra rounds (existing files at the head commit only); a follow-up round sends only the requested files, the model's previous reply and the list of changed paths, and the findings of earlier rounds are kept. The runner enforces the reply schema, the token budget (estimated at four characters per token, counted for every call that returned; a failed call costs nothing) and the time budget. A file counts as reviewed only once a prompt with its diff got a valid reply; when the first call fails, the files are listed as not reviewed with the reason. A stop in a later round (budget, time, model error, unusable reply) still posts the findings already returned, with the review marked incomplete.
+- **Results.** After each review `start` and `once` print the outcome in plain sentences: why it stopped and what the coverage left out, in the same words as the dashboard.
+- **Findings.** A finding is kept only if its path exists at the head commit and its line is within the file. Messages and paths are DLP-scanned again before they are posted. A lost lease (heartbeat or finish answered 409) stops the work without posting anything. The heartbeat stops extending the lease once preparation runs past its deadline plus two minutes, or the review past its time budget plus two minutes, so a stuck run gives the request back instead of holding it.
+
+```bash
+sfs runner repo set proj_abc123 ~/code/api
+export ANTHROPIC_API_KEY=...
+sfs runner start --project proj_abc123
+```
 
 ## `sfs loop`
 

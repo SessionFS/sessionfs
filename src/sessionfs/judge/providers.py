@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import quote
 
 import httpx
+from typing import Any
 
 from sessionfs.judge import llm_errors
 from sessionfs.judge.provider_registry import detect_provider_id, get_provider
@@ -88,6 +89,7 @@ _REJECTION_TOKENS = (
     "invalid",
     "unknown",
     "unrecognized",
+    "deprecated",
 )
 
 
@@ -196,6 +198,7 @@ def _build_openai_body(
     reasoning_effort: bool,
     reasoning_object: bool = False,
     drop: frozenset[str] = frozenset(),
+    max_tokens: int = 4096,
 ) -> dict:
     """Build a chat-completions body, honouring remembered omissions.
 
@@ -208,7 +211,7 @@ def _build_openai_body(
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
-        token_field: 4096,
+        token_field: max_tokens,
     }
     _apply_sampling(
         body,
@@ -220,6 +223,16 @@ def _build_openai_body(
         drop=drop,
     )
     return body
+
+
+def _record_usage(usage: dict | None, input_tokens: Any, output_tokens: Any) -> None:
+    """Fill the caller's usage slot with the provider-reported token counts
+    (output includes any thinking/reasoning tokens the provider bills)."""
+    if usage is None:
+        return
+    for key, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            usage[key] = value
 
 
 def _chat_completions_url(base_url: str) -> str:
@@ -245,6 +258,9 @@ async def _call_openai_compatible(
     reasoning_object: bool = False,
     custom_base_url: str | None = None,
     provider_hint: str | None = None,
+    max_tokens: int = 4096,
+    timeout: float = 120,
+    usage: dict | None = None,
 ) -> str:
     """Call any OpenAI-compatible endpoint (OpenAI, OpenRouter, LiteLLM, vLLM, Ollama, etc.).
 
@@ -273,10 +289,11 @@ async def _call_openai_compatible(
             reasoning_effort=reasoning_effort,
             reasoning_object=reasoning_object,
             drop=drop,
+            max_tokens=max_tokens,
         )
 
     body = build(drop)
-    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         resp = await client.post(url, json=body, headers=headers)
         if resp.status_code in (400, 422):
             new_drop = _classify_param_error(resp.status_code, _response_error_text(resp))
@@ -297,7 +314,11 @@ async def _call_openai_compatible(
         resp.raise_for_status()
     try:
         data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        content = data["choices"][0]["message"]["content"]
+        reported = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(reported, dict):
+            _record_usage(usage, reported.get("prompt_tokens"), reported.get("completion_tokens"))
+        return content
     except (ValueError, KeyError, IndexError, TypeError):
         if not custom_base_url:
             raise
@@ -309,24 +330,55 @@ async def _call_openai_compatible(
         ) from None
 
 
-async def _call_anthropic(model: str, system: str, prompt: str, api_key: str, temperature: float = 0) -> str:
-    """Call the Anthropic Messages API."""
+async def _call_anthropic(
+    model: str,
+    system: str,
+    prompt: str,
+    api_key: str,
+    temperature: float = 0,
+    *,
+    max_tokens: int = 4096,
+    timeout: float = 120,
+    usage: dict | None = None,
+) -> str:
+    """Call the Anthropic Messages API.
+
+    Current Claude models reject ``temperature`` ("deprecated for this
+    model"). A rejected parameter is dropped and the call retried once, and
+    the omission is remembered per model like the OpenAI-compatible path."""
     headers = {
         "x-api-key": api_key,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
-    body: dict = {
-        "model": model,
-        "max_tokens": 4096,
-        "temperature": temperature,
-        "system": system,
-        "messages": [{"role": "user", "content": prompt}],
-    }
-    async with httpx.AsyncClient(timeout=120) as client:
+    drop = _omitted_params(_ANTHROPIC_URL, model)
+
+    def build(drop: frozenset[str]) -> dict:
+        body: dict = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if "temperature" not in drop:
+            body["temperature"] = temperature
+        return body
+
+    body = build(drop)
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(_ANTHROPIC_URL, json=body, headers=headers)
+        if resp.status_code == 400 and "temperature" in body:
+            new_drop = _classify_param_error(resp.status_code, _response_error_text(resp))
+            if "temperature" in new_drop:
+                drop = drop | {"temperature"}
+                _remember_omission(_ANTHROPIC_URL, model, drop)
+                body = build(drop)
+                resp = await client.post(_ANTHROPIC_URL, json=body, headers=headers)
     resp.raise_for_status()
     data = resp.json()
+    reported = data.get("usage") if isinstance(data, dict) else None
+    if isinstance(reported, dict):
+        _record_usage(usage, reported.get("input_tokens"), reported.get("output_tokens"))
     content = data.get("content", [])
     parts: list[str] = []
     for block in content:
@@ -335,7 +387,17 @@ async def _call_anthropic(model: str, system: str, prompt: str, api_key: str, te
     return "\n".join(parts)
 
 
-async def _call_google(model: str, system: str, prompt: str, api_key: str, temperature: float = 0) -> str:
+async def _call_google(
+    model: str,
+    system: str,
+    prompt: str,
+    api_key: str,
+    temperature: float = 0,
+    *,
+    max_tokens: int = 4096,
+    timeout: float = 120,
+    usage: dict | None = None,
+) -> str:
     """Call the Google Generative Language API."""
     url = _GOOGLE_URL_TEMPLATE.format(model=google_model_segment(model))
     headers = {
@@ -345,12 +407,19 @@ async def _call_google(model: str, system: str, prompt: str, api_key: str, tempe
     body = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"maxOutputTokens": 4096, "temperature": temperature},
+        "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature},
     }
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=body, headers=headers)
     resp.raise_for_status()
     data = resp.json()
+    meta = data.get("usageMetadata") if isinstance(data, dict) else None
+    if isinstance(meta, dict):
+        out_tokens = meta.get("candidatesTokenCount")
+        thoughts = meta.get("thoughtsTokenCount")
+        if isinstance(out_tokens, int) and isinstance(thoughts, int):
+            out_tokens += thoughts
+        _record_usage(usage, meta.get("promptTokenCount"), out_tokens)
     candidates = data.get("candidates", [])
     if candidates:
         parts = candidates[0].get("content", {}).get("parts", [])
@@ -366,6 +435,10 @@ async def call_llm(
     provider: str | None = None,
     temperature: float = 0,
     base_url: str | None = None,
+    *,
+    max_tokens: int = 4096,
+    timeout: float = 120,
+    usage: dict | None = None,
 ) -> str:
     """Call an LLM provider with the given system prompt and user prompt.
 
@@ -378,6 +451,10 @@ async def call_llm(
     directly — no SDK dependencies. The API key is used for this single request
     only and is never persisted. Temperature defaults to 0 for deterministic
     judge output; reasoning models use reasoning effort instead of temperature.
+
+    ``max_tokens`` caps the answer (thinking included on models that think by
+    default), ``timeout`` bounds each HTTP request, and a ``usage`` dict, when
+    given, receives the provider-reported ``input_tokens`` / ``output_tokens``.
     """
     if provider is None:
         provider = _detect_provider(model)
@@ -397,16 +474,20 @@ async def call_llm(
             temperature,
             custom_base_url=base_url,
             provider_hint=provider,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            usage=usage,
         )
 
     profile = get_provider(provider)
     if profile is None:
         raise ValueError(f"Unsupported provider: {provider}")
 
+    limits = {"max_tokens": max_tokens, "timeout": timeout, "usage": usage}
     if profile.api_style == "anthropic":
-        return await _call_anthropic(model, system, prompt, api_key, temperature)
+        return await _call_anthropic(model, system, prompt, api_key, temperature, **limits)
     if profile.api_style == "google":
-        return await _call_google(model, system, prompt, api_key, temperature)
+        return await _call_google(model, system, prompt, api_key, temperature, **limits)
 
     return await _call_openai_compatible(
         _chat_completions_url(profile.base_url),
@@ -420,6 +501,9 @@ async def call_llm(
         extra_headers=profile.extra_headers,
         reasoning_effort=profile.reasoning_effort,
         reasoning_object=profile.reasoning_object,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        usage=usage,
     )
 
 
