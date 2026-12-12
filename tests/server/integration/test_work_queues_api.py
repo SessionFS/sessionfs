@@ -65,7 +65,7 @@ async def _make_user_with_key(
 ) -> tuple[User, str]:
     user = User(
         id=str(uuid.uuid4()),
-        email=email or f"u-{uuid.uuid4().hex[:6]}@example.com",
+        email=email or f"u-{uuid.uuid4().hex}@example.com",
         display_name="U",
         tier=tier,
         email_verified=True,

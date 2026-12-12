@@ -10,8 +10,10 @@ The cause is the test engine itself: ``sqlite+aiosqlite://`` uses a
 one transaction. A post-response task that closes its own session (a
 ROLLBACK) while a request is mid-transaction undoes that request's
 uncommitted writes. Production (PostgreSQL, one connection per session) is
-not affected; tests that run post-response tasks concurrently with later
-requests must stub the fast path or turn it off.
+not affected. The ``client`` fixture's transport (tests/server/asgi_drain.py)
+returns each response only after its post-response tasks finish, so a test
+going through it can't overlap one with a later request; a test that builds
+its own client on the shared in-memory engine should use the same transport.
 """
 
 from __future__ import annotations

@@ -42,7 +42,7 @@ async def _make_user(
     """Create a user with a wildcard-scoped user key. Returns (user, raw)."""
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier=tier,
         email_verified=True,
@@ -188,7 +188,7 @@ async def _watcher_rows(db: AsyncSession, ticket_id: str) -> list[TicketWatcher]
 async def _platform_admin_headers(db: AsyncSession) -> tuple[User, dict]:
     admin = User(
         id=str(uuid.uuid4()),
-        email=f"platform-admin-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"platform-admin-{uuid.uuid4().hex}@example.com",
         display_name="Platform Admin",
         tier="admin",
         created_at=datetime.now(timezone.utc),

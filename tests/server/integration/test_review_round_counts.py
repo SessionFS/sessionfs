@@ -31,7 +31,7 @@ def _verdict(n: int, clean: bool) -> str:
 async def _seed(db: AsyncSession) -> tuple[Project, Ticket, Ticket]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"rc-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"rc-{uuid.uuid4().hex}@example.com",
         tier="team",
         email_verified=True,
         created_at=datetime.now(timezone.utc),

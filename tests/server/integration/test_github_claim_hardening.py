@@ -491,7 +491,7 @@ class TestFinding10OnePerFlow:
         self, client: AsyncClient, auth_headers, db_session, fake_github
     ):
         await self._choose_flow(client, auth_headers, fake_github)
-        _, other_headers = await _make_user(db_session, f"o{uuid.uuid4().hex[:6]}@example.com")
+        _, other_headers = await _make_user(db_session, f"o{uuid.uuid4().hex}@example.com")
         data = (
             await client.get("/api/v1/settings/github/oauth/choices", headers=other_headers)
         ).json()

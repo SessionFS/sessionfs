@@ -723,7 +723,7 @@ async def test_get_ticket_shows_referenced_ticket_current_state(db_session, test
         status="done",
         resolved_at=_now() - timedelta(days=20),
     )
-    other_user = await _make_user(db_session, email=f"o-{uuid.uuid4().hex[:6]}@x.com")
+    other_user = await _make_user(db_session, email=f"o-{uuid.uuid4().hex}@x.com")
     hidden_project = await _make_project(db_session, owner=other_user)
     hidden = await _make_ticket(db_session, hidden_project, title="SECRET elsewhere")
     ticket = await _make_ticket(

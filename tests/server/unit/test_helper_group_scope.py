@@ -106,7 +106,7 @@ async def _seed_group_matrix(db: AsyncSession, caller) -> dict:
     outsider.name = "Outsider Project"
 
     foreign_owner = await _make_user(
-        db, email=f"fo-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise"
+        db, email=f"fo-{uuid.uuid4().hex}@x.com", tier="enterprise"
     )
     foreign_org = await _make_org(db, tier="enterprise")
     await _add_member(db, org=foreign_org, user=foreign_owner, role="owner")
@@ -298,7 +298,7 @@ async def test_group_scope_under_restricted_project_visibility(db_session, test_
     await db_session.commit()
 
     owner = await _make_user(
-        db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise"
+        db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise"
     )
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
@@ -943,7 +943,7 @@ async def test_parse_citations_keeps_restricted_unscoped_own_session(db_session,
     await db_session.commit()
 
     owner = await _make_user(
-        db_session, email=f"o-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise"
+        db_session, email=f"o-{uuid.uuid4().hex}@x.com", tier="enterprise"
     )
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")

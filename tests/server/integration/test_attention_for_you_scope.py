@@ -32,6 +32,7 @@ from sessionfs.server.db.models import (
 )
 from tests.server.integration.test_attention_feed import (
     NOW,
+    _fresh_now,  # noqa: F401 — autouse: a fresh NOW for every test
     _caught_run,
     _feed,
     _id,
@@ -107,7 +108,7 @@ async def _loop_child(
     if ready:
         reviewer = User(
             id=str(uuid.uuid4()),
-            email=f"rev-{uuid.uuid4().hex[:6]}@example.com",
+            email=f"rev-{uuid.uuid4().hex}@example.com",
             display_name="Reviewer",
             tier="team",
             email_verified=True,
@@ -212,7 +213,7 @@ async def _needs_human_child(
     )
     reviewer = User(
         id=str(uuid.uuid4()),
-        email=f"rev-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"rev-{uuid.uuid4().hex}@example.com",
         display_name="Reviewer",
         tier="team",
         email_verified=True,

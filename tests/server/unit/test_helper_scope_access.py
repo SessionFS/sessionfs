@@ -350,7 +350,7 @@ async def _all_reads(ctx, seeded: dict) -> str:
 
 @pytest.mark.asyncio
 async def test_restricted_member_without_grant_sees_nothing(db_session, test_user):
-    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise")
     org = await _restricted_org(db_session)
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
@@ -365,7 +365,7 @@ async def test_restricted_member_without_grant_sees_nothing(db_session, test_use
 
 @pytest.mark.asyncio
 async def test_restricted_captured_session_reader_sees_nothing(db_session, test_user):
-    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise")
     org = await _restricted_org(db_session)
     await _add_member(db_session, org=org, user=owner, role="owner")
     seeded = await _seed_project(db_session, owner, "HIDDEN", org=org)
@@ -382,7 +382,7 @@ async def test_restricted_captured_session_reader_sees_nothing(db_session, test_
 
 @pytest.mark.asyncio
 async def test_restricted_org_admin_sees_project(db_session, test_user):
-    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise")
     org = await _restricted_org(db_session)
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="admin")
@@ -405,7 +405,7 @@ async def test_restricted_org_admin_sees_project(db_session, test_user):
 async def test_restricted_member_with_group_grant_sees_project(db_session, test_user):
     """A restricted org member holding a group grant (reader) can read the
     ticket and wiki tools for a project in that group (#101 positive case)."""
-    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise")
     org = await _restricted_org(db_session)
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
@@ -454,7 +454,7 @@ async def test_restricted_member_with_group_grant_sees_project(db_session, test_
 @pytest.mark.asyncio
 async def test_cross_org_project_never_reachable(db_session, test_user):
     other_owner = await _make_user(
-        db_session, email=f"oo-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise"
+        db_session, email=f"oo-{uuid.uuid4().hex}@x.com", tier="enterprise"
     )
     other_org = Organization(
         id=f"org_{uuid.uuid4().hex[:12]}", name="Other", slug=f"o-{uuid.uuid4().hex[:8]}",
@@ -510,7 +510,7 @@ async def test_assigned_to_me_matches_created_and_represented_personas(db_sessio
     )
     db_session.add(org)
     await db_session.commit()
-    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"own-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
     pa = await _make_project(db_session, owner=owner, org=org)
@@ -546,7 +546,7 @@ async def test_assigned_to_me_matches_created_and_represented_personas(db_sessio
 @pytest.mark.asyncio
 async def test_get_ticket_hides_unreadable_parent_and_dependency(db_session, test_user):
     mine = await _make_project(db_session, owner=test_user)
-    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex[:6]}@x.com")
+    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex}@x.com")
     theirs = await _make_project(db_session, owner=stranger)
     foreign_parent = await _make_ticket(db_session, theirs, title="foreign parent")
     foreign_dep = await _make_ticket(db_session, theirs, title="foreign dep")
@@ -575,7 +575,7 @@ async def test_get_ticket_hides_unreadable_parent_and_dependency(db_session, tes
 @pytest.mark.asyncio
 async def test_agent_run_ticket_only_citable_when_readable(db_session, test_user):
     mine = await _make_project(db_session, owner=test_user)
-    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex[:6]}@x.com")
+    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex}@x.com")
     theirs = await _make_project(db_session, owner=stranger)
     foreign = await _make_ticket(db_session, theirs, title="foreign")
     local = await _make_ticket(db_session, mine, title="local")

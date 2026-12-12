@@ -56,6 +56,7 @@ function renderPage() {
 
 beforeEach(() => {
   for (const fn of Object.values(client)) fn.mockReset();
+  for (const fn of Object.values(loopApi)) fn.mockReset();
   client.getForYou.mockResolvedValue({ data: fyFeed(), etag: '"e1"', notModified: false });
   client.getMe.mockResolvedValue({ user_id: 'u1', email: 'ola@example.com', display_name: 'Ola Bello' });
   client.hideForYouItem.mockResolvedValue(undefined);
@@ -237,7 +238,9 @@ describe('For You page', { timeout: 30_000 }, () => {
     fireEvent.change(within(card).getByRole('textbox', { name: 'Reason' }), { target: { value: 'Reviewed the read path' } });
     fireEvent.click(submit);
     await waitFor(() => expect(client.decideApprovalRequest).toHaveBeenCalledWith('apr_19f2c4', { decision: 'approve', reason: 'Reviewed the read path' }));
-    expect(within(card).getByRole('button', { name: 'Approving…' })).toBeDisabled();
+    // The locked state renders on the query library's next notify tick, not
+    // synchronously with the request, so wait for it rather than assume it.
+    expect(await within(card).findByRole('button', { name: 'Approving…' })).toBeDisabled();
     expect(within(card).getByRole('textbox', { name: 'Reason' })).toBeDisabled();
     // The stamp is on screen for ~760 ms of wall-clock time (420 ms stamp, then
     // the leave animation) before the card is hidden. Those timers start when

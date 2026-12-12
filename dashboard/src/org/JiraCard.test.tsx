@@ -493,7 +493,19 @@ describe('JiraCard', () => {
 
     it('does not pick a stale result when Enter is pressed before the search answers', async () => {
       mockGetConnection.mockResolvedValue(CONNECTED);
-      mockSearchJiraProjects.mockImplementation(jiraSite(SITE));
+      // The "AIOPS" search answers only when the test releases it, so the
+      // Enter below always lands before the results, however slowly the
+      // keystrokes run (inside the debounce window or with the request in
+      // flight — both must leave the old page unpickable).
+      const site = jiraSite(SITE);
+      let releaseAiops: () => void = () => {};
+      const aiopsGate = new Promise<void>((resolve) => {
+        releaseAiops = resolve;
+      });
+      mockSearchJiraProjects.mockImplementation(async (orgId: string, params: { q?: string; limit?: number } = {}) => {
+        if ((params.q ?? '').toLowerCase() === 'aiops') await aiopsGate;
+        return site(orgId, params);
+      });
       renderCard('enterprise', 'mappings');
       const user = userEvent.setup();
       const dialog = await openAddMapping(user);
@@ -501,12 +513,19 @@ describe('JiraCard', () => {
 
       await user.click(trigger);
       await within(dialog).findByRole('option', { name: 'AACD · Name AACD' });
-      // Still inside the debounce window: the list shows the unfiltered page.
+      // The search hasn't answered: the list shows the unfiltered page.
       await user.type(within(dialog).getByRole('combobox', { name: 'Search jira project' }), 'AIOPS{Enter}');
       expect(trigger).toHaveTextContent('Select a Jira project');
       expect(within(dialog).getByRole('listbox')).toHaveAttribute('aria-busy', 'true');
 
-      // Once the AIOPS results land, Enter picks the first of them.
+      // Once the debounced AIOPS search is sent and answers, Enter picks the first result.
+      // The bound is generous because the real debounce timer can run late on a busy machine.
+      await waitFor(
+        () => expect(mockSearchJiraProjects).toHaveBeenLastCalledWith('org_x', { q: 'AIOPS', limit: 50 }),
+        { timeout: 5000 },
+      );
+      expect(trigger).toHaveTextContent('Select a Jira project');
+      releaseAiops();
       await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(1));
       await waitFor(() => expect(within(dialog).getByRole('listbox')).not.toHaveAttribute('aria-busy'));
       await user.keyboard('{Enter}');

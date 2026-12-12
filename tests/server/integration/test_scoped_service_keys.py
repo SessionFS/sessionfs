@@ -102,7 +102,7 @@ async def _make_org_with_admin(
     db_session.add(org)
     await db_session.flush()
     admin_user, raw = await _make_user_with_key(
-        db_session, f"admin-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"admin-{uuid.uuid4().hex}@x.com"
     )
     db_session.add(
         OrgMember(
@@ -504,7 +504,7 @@ async def test_last_used_at_and_ip_update_on_auth(
     client: AsyncClient, db_session: AsyncSession
 ):
     user, raw = await _make_user_with_key(
-        db_session, f"poll-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"poll-{uuid.uuid4().hex}@x.com"
     )
     # First call — last_used_at should now be set.
     r1 = await client.get(
@@ -533,7 +533,7 @@ async def test_non_admin_member_cannot_mint_service_key(
     org, _admin, _admin_raw = await _make_org_with_admin(db_session)
     # Add a plain member to the same org
     member, member_raw = await _make_user_with_key(
-        db_session, f"mem-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"mem-{uuid.uuid4().hex}@x.com"
     )
     db_session.add(
         OrgMember(
@@ -2735,7 +2735,7 @@ async def test_service_key_can_act_on_org_project_owned_by_other_member(
     """
     org, admin, _ = await _make_org_with_admin(db_session, slug="kb-other-owner")
     other_member, _other_raw = await _make_user_with_key(
-        db_session, f"member-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"member-{uuid.uuid4().hex}@x.com"
     )
     db_session.add(
         OrgMember(

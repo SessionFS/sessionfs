@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.1] - 2026-12-12
+
+**Stability patch: review runner edge cases, a defensive DLP change in the review packet, and deterministic tests.** No migrations. 149 MCP tools (unchanged).
+
+### Fixed
+- Review runner: when the model refuses an answer limit, the runner retries at the limit the provider names (or the next lower step), up to three times, including when the token budget had already capped the answer below 8,192 tokens. Before, such a review ended with a model error.
+- Review runner: a thinking model that uses its whole budget-capped answer limit without replying now ends with "token budget reached" instead of being reported as malformed output.
+- Helper settings: the audit record of a settings change shows the stored per-question input limit, not the raised 100,000-token floor.
+- Flaky tests in the server suite (post-response work overlapping the next request on the shared SQLite test connection, For You provider time limits under load, wall-clock polling) and in the dashboard suite (search results racing a timer, an unawaited pending state, time limits for accessibility checks) are now deterministic. No product code changed for these.
+
+### Security
+- The review packet leaves out the DLP allowlist of an organisation the requester is not a member of. No allowlist was exposed before (the strictest policy already intersected allowlists to empty); this is defence in depth.
+- Site build dependency `css-what` 8.1.0 (three moderate parser advisories).
+
 ## [0.34.0] - 2026-12-09
 
 **Auto-reviewer, first version: `sfs runner` reviews pull requests on your own machine with your own model key, and the dashboard can ask for a review.** SessionFS never receives your code and never runs a review. Migration 143. 149 MCP tools (unchanged).

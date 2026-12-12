@@ -248,7 +248,9 @@ def _config_snapshot(config: HelperConfig | None) -> dict | None:
     if config is None:
         return None
     snapshot: dict = {
-        "settings": loads_settings(config.settings),
+        # As saved: an input limit under the old floor shows its stored
+        # value, not the floor it reads as.
+        "settings": loads_settings(config.settings, as_stored=True),
         "instructions": _instructions_audit(config.instructions),
     }
     if config.scope == "org":

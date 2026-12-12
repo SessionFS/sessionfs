@@ -17,6 +17,28 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.1 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.1</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 12, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Stability patch for the review runner</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> when the model refuses an answer limit, the review runner retries at the limit the provider names (or the next lower step), up to three times, including when the token budget had already capped the answer below 8,192 tokens. Before, such a review ended with a model error.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> a thinking model that uses its whole budget-capped answer limit without replying now ends the review with &ldquo;token budget reached&rdquo; instead of being reported as malformed output.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the audit record of a helper settings change shows the stored per-question input limit, not the raised 100,000-token floor.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> the review packet leaves out the DLP allowlist of an organisation you are not a member of. No allowlist was exposed before (the strictest policy already reduced allowlists to empty); this is defence in depth. The site build moves to <span class="font-mono text-accent text-sm">css-what</span> 8.1.0.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Reliability:</strong> intermittent failures in the server and dashboard test suites are now deterministic. No product behaviour changed for these.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13768 backend tests + 2580 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.0 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +46,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.0</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 9, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Pull request reviews on your own machine, with your own model key</h2>
         <ul class="space-y-2 text-base text-muted">

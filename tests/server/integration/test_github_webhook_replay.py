@@ -62,6 +62,18 @@ async def _all(db: AsyncSession, model):
     ).scalars().all()
 
 
+async def _until_settled(db: AsyncSession, timeout: float = 5.0) -> None:
+    """Wait until every delivery row is completed (background work done)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        rows = await _all(db, GitHubWebhookDelivery)
+        if rows and all(r.status == "completed" for r in rows):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("webhook delivery never settled")
+
+
 def _delivery_row(fp: str, status: str, *, claimed_ago: timedelta, received_ago=None):
     now = datetime.now(timezone.utc)
     return GitHubWebhookDelivery(
@@ -88,11 +100,13 @@ def pr_handler(monkeypatch):
 
 class TestReplayFingerprint:
     @pytest.mark.asyncio
-    async def test_replay_with_same_headers_runs_once(self, client: AsyncClient, pr_handler):
+    async def test_replay_with_same_headers_runs_once(
+        self, client: AsyncClient, db_session: AsyncSession, pr_handler
+    ):
         handled, _ = pr_handler
         headers = _signed(PR_BODY, "pull_request", "d0a1b2c3-1")
         first = await client.post("/webhooks/github", content=PR_BODY, headers=headers)
-        await asyncio.sleep(0.01)
+        await _until_settled(db_session)
         replay = await client.post("/webhooks/github", content=PR_BODY, headers=headers)
         assert first.json()["status"] == "ok"
         assert replay.json()["status"] == "duplicate"
@@ -100,7 +114,7 @@ class TestReplayFingerprint:
 
     @pytest.mark.asyncio
     async def test_fresh_delivery_header_does_not_bypass_dedupe(
-        self, client: AsyncClient, pr_handler
+        self, client: AsyncClient, db_session: AsyncSession, pr_handler
     ):
         """R4 finding 2: X-GitHub-Delivery is unsigned; rotating it must not
         create new work for the same signed payload."""
@@ -108,7 +122,7 @@ class TestReplayFingerprint:
         await client.post(
             "/webhooks/github", content=PR_BODY, headers=_signed(PR_BODY, "pull_request", "a-1")
         )
-        await asyncio.sleep(0.01)
+        await _until_settled(db_session)
         for i in range(5):
             resp = await client.post(
                 "/webhooks/github", content=PR_BODY,

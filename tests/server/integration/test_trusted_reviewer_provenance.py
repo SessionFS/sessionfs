@@ -64,7 +64,7 @@ def _hdrs(key: str) -> dict[str, str]:
 async def _make_user(db: AsyncSession, name: str = "alice") -> tuple[User, str]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier="team",
         email_verified=True,

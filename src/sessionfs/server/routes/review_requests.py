@@ -177,20 +177,36 @@ def _parse_dt(value: str | None) -> datetime | None:
 _DEFAULT_FINDINGS_POLICY: dict = {"enabled": True, "mode": "redact", "categories": ["secrets"]}
 
 
-async def _findings_dlp_policy(db: AsyncSession, user_id: str, project) -> dict:
+async def _findings_dlp_policy(
+    db: AsyncSession, user_id: str, project, *, foreign_allowlists: bool = True
+) -> dict:
     """Strictest union of every org the requester belongs to plus the
     project's org (block beats redact beats warn), never weaker than
-    redacting secrets."""
+    redacting secrets.
+
+    ``foreign_allowlists=False`` leaves out the allowlist of a project org
+    the requester isn't a member of (a captured-session reader): the packet
+    served to their runner then carries that org's patterns, which the
+    runner needs to enforce, but not its exemptions. Without them the runner
+    only redacts more. (The union intersects allowlists and always includes
+    the built-in default, so today the served allowlist is empty anyway;
+    this keeps a foreign one out if that ever changes.)"""
     from sessionfs.server.db.models import OrgMember
 
-    org_ids = set(
+    member_ids = set(
         (await db.execute(select(OrgMember.org_id).where(OrgMember.user_id == user_id)))
         .scalars()
         .all()
     )
+    org_ids = set(member_ids)
     if project.org_id:
         org_ids.add(project.org_id)
-    policies = [await org_dlp_policy(db, oid) for oid in sorted(org_ids)]
+    policies = []
+    for oid in sorted(org_ids):
+        org_policy = await org_dlp_policy(db, oid)
+        if org_policy and not foreign_allowlists and oid not in member_ids:
+            org_policy = {k: v for k, v in org_policy.items() if k != "allowlist"}
+        policies.append(org_policy)
     policy = strictest_dlp_policy([p for p in policies if p] + [_DEFAULT_FINDINGS_POLICY])
     return policy or dict(_DEFAULT_FINDINGS_POLICY)
 
@@ -584,7 +600,8 @@ def _packet_dlp_block(policy: dict | None) -> dict[str, Any]:
     It is the same strictest-union policy that scans findings at finish
     (never weaker than redacting secrets), reduced to JSON-safe, bounded
     fields: mode, categories, custom patterns (name/regex/category/severity,
-    names already neutralised by the union) and the allowlist. A policy that
+    names already neutralised by the union) and the allowlist (only from
+    orgs the requester belongs to, see ``_findings_dlp_policy``). A policy that
     has to be cut short is marked ``truncated`` so the runner can refuse to
     rely on it."""
     base = policy if isinstance(policy, dict) else dict(_DEFAULT_FINDINGS_POLICY)
@@ -1310,7 +1327,7 @@ async def _serve_packet(
 
     project = await _get_project_or_404(r.project_id, db, user_id)
     now = _utcnow()
-    policy = await _findings_dlp_policy(db, user_id, project)
+    policy = await _findings_dlp_policy(db, user_id, project, foreign_allowlists=False)
     changed_paths = [_dlp_scan_text(p, policy) for p in changed_paths]
     packet, manifest = await _build_packet(db, project, r, changed_paths, policy)
 

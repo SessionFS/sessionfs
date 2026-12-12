@@ -48,7 +48,7 @@ async def test_search_sessions_on_postgres_with_session_clause():
         async with factory() as db:
             user = User(
                 id=str(uuid.uuid4()),
-                email=f"u-{uuid.uuid4().hex[:6]}@example.com",
+                email=f"u-{uuid.uuid4().hex}@example.com",
                 tier="enterprise",
                 email_verified=True,
                 created_at=now,

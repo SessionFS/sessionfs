@@ -169,12 +169,12 @@ _NULLABLE_VALUE_KEYS = frozenset(
 )
 
 
-def loads_settings(raw: str | None) -> dict[str, Any]:
+def loads_settings(raw: str | None, *, as_stored: bool = False) -> dict[str, Any]:
     """The stored explicit-settings dict (malformed JSON reads as empty).
 
     Input limits saved under the older, lower floor read as the current
     floor, so neither the read views nor a later merge-and-validate on PUT
-    fails on them.
+    fails on them. ``as_stored`` keeps them as saved (audit snapshots).
     """
     if not raw:
         return {}
@@ -184,7 +184,7 @@ def loads_settings(raw: str | None) -> dict[str, Any]:
         return {}
     if not isinstance(value, dict):
         return {}
-    return _raise_input_floor(value)
+    return value if as_stored else _raise_input_floor(value)
 
 
 def _raise_input_floor(settings: dict[str, Any]) -> dict[str, Any]:

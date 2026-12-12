@@ -26,7 +26,7 @@ from sessionfs.server.llm_keys import encrypt_llm_key
 async def _make_user(db: AsyncSession, name: str) -> User:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier="team",
         email_verified=True,

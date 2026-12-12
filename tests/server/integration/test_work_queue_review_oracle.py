@@ -87,7 +87,7 @@ Findings: none.
 async def _make_user_with_key(db: AsyncSession, tier: str = "team") -> User:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"u-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"u-{uuid.uuid4().hex}@example.com",
         display_name="U",
         tier=tier,
         email_verified=True,

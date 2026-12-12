@@ -82,7 +82,7 @@ async def _seed_sweep_org(
     def _mk_user(name: str) -> User:
         user = User(
             id=str(uuid.uuid4()),
-            email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+            email=f"{name}-{uuid.uuid4().hex}@example.com",
             display_name=name,
             tier="pro",
             created_at=now,

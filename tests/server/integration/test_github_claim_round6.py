@@ -73,7 +73,7 @@ def _signed_mode(monkeypatch):
 
 
 async def _admin_headers(db: AsyncSession) -> dict[str, str]:
-    admin = User(id=str(uuid.uuid4()), email=f"a{uuid.uuid4().hex[:6]}@sessionfs.dev",
+    admin = User(id=str(uuid.uuid4()), email=f"a{uuid.uuid4().hex}@sessionfs.dev",
                  tier="admin", email_verified=True, created_at=_now())
     db.add(admin)
     raw = generate_api_key()

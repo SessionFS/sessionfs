@@ -15,12 +15,30 @@ import pytest
 pytest.importorskip("fastapi", reason="Server tests require: pip install -e '.[dev]'")
 pytest.importorskip("sqlalchemy", reason="Server tests require: pip install -e '.[dev]'")
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from sessionfs.server.auth.keys import generate_api_key, hash_api_key
 from sessionfs.server.db.models import ApiKey, Base, Session, User
 from sessionfs.server.storage.local import LocalBlobStore
+from tests.server.asgi_drain import DrainingASGITransport
+
+# Time limits that only tests exercising them should ever hit. The server test
+# engine shares ONE SQLite connection across every session in a test; a limit
+# that fires on a loaded CI runner cancels a query mid-flight on it, and every
+# later query in the test then fails ("no active connection", "no such
+# savepoint", "response already started"). Tests that exercise a limit lower
+# it themselves, with work that never touches the database.
+_GENEROUS_TIMEOUT_S = 60.0
+
+
+@pytest.fixture(autouse=True)
+def _generous_request_time_limits(monkeypatch):
+    from sessionfs.server.routes import attention as attention_routes
+    from sessionfs.server.services import attention as attention_svc
+
+    monkeypatch.setattr(attention_svc, "PROVIDER_TIMEOUT_S", _GENEROUS_TIMEOUT_S)
+    monkeypatch.setattr(attention_routes, "REMIND_LOOKUP_TIMEOUT_S", _GENEROUS_TIMEOUT_S)
 
 
 @pytest.fixture
@@ -149,7 +167,10 @@ async def client(db_engine, blob_store, test_user, test_api_key):
     import sessionfs.server.db.engine as _engine_mod
     _engine_mod._session_factory = factory
 
-    transport = ASGITransport(app=app)
+    # Every request returns only after the post-response tasks it started
+    # have finished, so none of them can share the test's single SQLite
+    # connection with a later request (tests/server/asgi_drain.py).
+    transport = DrainingASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
 

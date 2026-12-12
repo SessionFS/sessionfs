@@ -1314,6 +1314,55 @@ async def test_packet_carries_strictest_dlp_policy(
     json.dumps(dlp)  # JSON-safe
 
 
+async def test_packet_policy_keeps_a_non_member_out_of_the_org_allowlist(
+    db_session: AsyncSession,
+):
+    """A requester who reads an org's project without being a member gets
+    that org's patterns in the packet (the runner must enforce them) but not
+    its allowlist."""
+    from types import SimpleNamespace
+
+    from sessionfs.server.routes.review_requests import _findings_dlp_policy
+
+    org = Organization(
+        id=f"org_{uuid.uuid4().hex[:12]}",
+        name="Allow Org",
+        slug=f"allow-{uuid.uuid4().hex[:6]}",
+        tier="team",
+        seats_limit=10,
+        settings=json.dumps(
+            {
+                "dlp": {
+                    "enabled": True,
+                    "mode": "redact",
+                    "categories": ["secrets"],
+                    "custom_patterns": [
+                        {"name": "acme", "regex": r"ACME-\d{6}", "category": "secret", "severity": "high"}
+                    ],
+                    "allowlist": ["ACME-000000"],
+                }
+            }
+        ),
+    )
+    db_session.add(org)
+    await db_session.commit()
+    reader, _ = await _make_user(db_session, "reader")
+    member, _ = await _make_user(db_session, "member")
+    db_session.add(OrgMember(org_id=org.id, user_id=member.id, role="member"))
+    await db_session.commit()
+    project = SimpleNamespace(org_id=org.id)
+
+    outside = await _findings_dlp_policy(db_session, reader.id, project, foreign_allowlists=False)
+    assert [p["regex"] for p in outside["custom_patterns"]] == [r"ACME-\d{6}"]
+    assert not outside.get("allowlist")
+    # The union intersects allowlists with the built-in default (which has
+    # none), so the served allowlist is empty for members too; leaving out a
+    # foreign org's allowlist keeps that true if the default ever gains one.
+    inside = await _findings_dlp_policy(db_session, member.id, project, foreign_allowlists=False)
+    assert [p["regex"] for p in inside["custom_patterns"]] == [r"ACME-\d{6}"]
+    assert not inside.get("allowlist")
+
+
 async def test_packet_dlp_default_redacts_secrets(
     client: AsyncClient, db_session: AsyncSession
 ):

@@ -8,7 +8,6 @@ elsewhere) and only post through the router for the replay case.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import json
@@ -57,7 +56,7 @@ def _signed(body: bytes, event: str, delivery: str) -> dict[str, str]:
 async def _make_user(db: AsyncSession, name: str = "owner") -> tuple[User, str]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier="team",
         email_verified=True,
@@ -365,21 +364,14 @@ async def test_replayed_pr_delivery_processed_once(
         "/webhooks/github", content=body, headers=_signed(body, "pull_request", "d-1")
     )
     assert first.json()["status"] == "ok"
-    # The pull_request path runs in a background task; let it finish.
-    # Loaded CI runners can take seconds; wait for the refresh, then until the
-    # first delivery is marked done (a replay meanwhile answers "in_progress").
-    for _ in range(3000):
-        if pr_ingest_refresh:
-            break
-        await asyncio.sleep(0.01)
+    # The pull_request path runs as a post-response task; the test client
+    # returns only once it has finished (tests/server/asgi_drain.py), so the
+    # first delivery is processed and marked done by now.
+    assert len(pr_ingest_refresh) == 1
 
-    for _ in range(3000):  # up to 30 s on a loaded CI runner
-        replay = await client.post(
-            "/webhooks/github", content=body, headers=_signed(body, "pull_request", "d-2")
-        )
-        if replay.json()["status"] != "in_progress":
-            break
-        await asyncio.sleep(0.01)
+    replay = await client.post(
+        "/webhooks/github", content=body, headers=_signed(body, "pull_request", "d-2")
+    )
     assert replay.json()["status"] == "duplicate"
 
     assert len(pr_ingest_refresh) == 1
