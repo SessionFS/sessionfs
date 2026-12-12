@@ -554,6 +554,115 @@ async def test_model_with_a_lower_output_limit_is_retried_at_the_fallback(repo):
     assert out.model_calls == 1
 
 
+def _limit_400(message: str):
+    import httpx
+
+    request = httpx.Request("POST", "https://api.example.test/v1/messages")
+    response = httpx.Response(400, request=request, json={"error": {"message": message}})
+    return httpx.HTTPStatusError("400", request=request, response=response)
+
+
+async def test_named_lower_limit_below_the_fallback_is_used(repo):
+    # The model's own limit (4096) is below the fallback: the limit the
+    # provider names is used, not a second refused 8192.
+    seen: list[int] = []
+
+    async def model(*a, max_tokens, **kw):
+        seen.append(max_tokens)
+        if max_tokens > 4096:
+            raise _limit_400(
+                f"max_tokens is too large: {max_tokens}. This model supports at most 4096 completion tokens"
+            )
+        return '{"verdict": "clean", "findings": []}'
+
+    out = await _review(repo, model)
+    assert out.verdict == "clean" and not out.incomplete
+    from sessionfs.runner.review import REPLY_MAX_TOKENS
+
+    assert seen == [REPLY_MAX_TOKENS, 4096]
+    assert out.model_calls == 1
+
+
+async def test_budget_capped_reply_is_still_retried_when_the_model_limit_is_lower(repo):
+    # The budget already capped the answer below 8192; the model's limit is
+    # lower still. That refusal used to end the review with model_error.
+    from sessionfs.runner.review import MIN_REPLY_TOKENS
+
+    probe = FakeModel([{"verdict": "clean", "findings": []}])
+    await _review(repo, probe)
+    cost = estimate_tokens(probe.calls[0]["system"]) + estimate_tokens(probe.calls[0]["prompt"])
+    budget = cost + 6000
+    seen: list[int] = []
+
+    async def model(*a, max_tokens, **kw):
+        seen.append(max_tokens)
+        if max_tokens > 2048:
+            raise _limit_400(f"max_tokens: {max_tokens} > 2048, the maximum for this model")
+        return '{"verdict": "clean", "findings": []}'
+
+    out = await _review(repo, model, budget_tokens=budget)
+    assert out.verdict == "clean" and not out.incomplete
+    assert seen == [6000, 2048] and 2048 >= MIN_REPLY_TOKENS
+
+
+async def test_limit_refusal_without_a_number_steps_down(repo):
+    from sessionfs.runner.review import REPLY_FALLBACK_TOKENS, REPLY_MAX_TOKENS
+
+    seen: list[int] = []
+
+    async def model(*a, max_tokens, **kw):
+        seen.append(max_tokens)
+        if max_tokens > 3000:
+            raise _limit_400("max_tokens is too large for this model")
+        return '{"verdict": "clean", "findings": []}'
+
+    out = await _review(repo, model)
+    assert out.verdict == "clean"
+    assert seen == [REPLY_MAX_TOKENS, REPLY_FALLBACK_TOKENS, REPLY_FALLBACK_TOKENS // 2, REPLY_FALLBACK_TOKENS // 4]
+
+
+async def test_limit_refusals_stop_after_the_retry_cap(repo):
+    calls = {"n": 0}
+
+    async def model(*a, max_tokens, **kw):
+        calls["n"] += 1
+        raise _limit_400("max_tokens is too large for this model")
+
+    out = await _review(repo, model)
+    assert calls["n"] == 4
+    assert out.incomplete and out.error == "model_error:HTTPStatusError"
+    assert out.model_calls == 0
+
+
+async def test_thinking_through_a_budget_capped_answer_is_a_budget_stop(repo):
+    # A thinking model spends the whole budget-capped answer limit and
+    # returns no text: a budget stop, not malformed output.
+    probe = FakeModel([{"verdict": "clean", "findings": []}])
+    await _review(repo, probe)
+    cost = estimate_tokens(probe.calls[0]["system"]) + estimate_tokens(probe.calls[0]["prompt"])
+    budget = cost + 2000
+
+    async def model(*a, max_tokens, usage, **kw):
+        usage.update({"input_tokens": cost, "output_tokens": max_tokens})
+        return ""
+
+    out = await _review(repo, model, budget_tokens=budget)
+    assert out.incomplete and out.error == "budget_tokens"
+    assert any("answer limit" in r for r in out.reasons)
+
+
+async def test_empty_reply_without_hitting_the_limit_is_still_retried(repo):
+    calls = {"n": 0}
+
+    async def model(*a, max_tokens, usage, **kw):
+        calls["n"] += 1
+        usage.update({"input_tokens": 10, "output_tokens": 5})
+        return "" if calls["n"] == 1 else '{"verdict": "clean", "findings": []}'
+
+    out = await _review(repo, model)
+    assert calls["n"] == 2 and out.verdict == "clean"
+
+
 async def test_unrelated_400_is_not_retried(repo):
     import httpx
 

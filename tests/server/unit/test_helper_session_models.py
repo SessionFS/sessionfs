@@ -284,7 +284,7 @@ async def test_scope_and_ownership_are_hard_filters(db_session, test_user):
         db_session, test_user, model_id="deepseek-v4-pro", project_id=pb.id,
         remote=pa.git_remote_normalized,
     )
-    stranger = await _make_user(db_session, email=f"{uuid.uuid4().hex[:6]}@x.dev")
+    stranger = await _make_user(db_session, email=f"{uuid.uuid4().hex}@x.dev")
     theirs = await _session(db_session, stranger, model_id="deepseek-v4-pro", project_id=pa.id)
 
     ctx = _ctx(db_session, test_user, scope=HelperScope(project_id=pa.id))
@@ -427,7 +427,7 @@ async def test_trash_filter_respects_scope_and_argument_rules(db_session, test_u
     pb = await _make_project(db_session, owner=test_user)
     in_a = await _session(db_session, test_user, model_id="deepseek-v4-pro", project_id=pa.id)
     in_b = await _session(db_session, test_user, model_id="deepseek-v4-pro", project_id=pb.id)
-    stranger = await _make_user(db_session, email=f"{uuid.uuid4().hex[:6]}@x.dev")
+    stranger = await _make_user(db_session, email=f"{uuid.uuid4().hex}@x.dev")
     theirs = await _session(db_session, stranger, model_id="deepseek-v4-pro", project_id=pa.id)
 
     ctx = _ctx(db_session, test_user, scope=HelperScope(project_id=pa.id))

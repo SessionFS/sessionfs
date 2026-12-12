@@ -313,7 +313,7 @@ async def test_revision_provenance_accepts_active_executor(
     # (simulated by inserting an open RetrievalAuditContext)
     other_user = User(
         id=str(uuid.uuid4()),
-        email=f"other-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"other-{uuid.uuid4().hex}@example.com",
         display_name="Other",
         tier="team",
         email_verified=True,
@@ -367,7 +367,7 @@ async def test_revision_provenance_rejects_stale_lease_executor(
 
     other_user = User(
         id=str(uuid.uuid4()),
-        email=f"other-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"other-{uuid.uuid4().hex}@example.com",
         display_name="Other",
         tier="team",
         email_verified=True,
@@ -422,7 +422,7 @@ async def test_revision_provenance_rejects_executor_after_complete(
 
     other_user = User(
         id=str(uuid.uuid4()),
-        email=f"other-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"other-{uuid.uuid4().hex}@example.com",
         display_name="Other",
         tier="team",
         email_verified=True,
@@ -478,7 +478,7 @@ async def test_revision_provenance_rejects_unowned_ticket(
     # Ticket created by SOMEONE ELSE in this same project
     other_user = User(
         id=str(uuid.uuid4()),
-        email=f"other-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"other-{uuid.uuid4().hex}@example.com",
         display_name="Other",
         tier="team",
         email_verified=True,

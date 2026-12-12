@@ -105,7 +105,7 @@ async def test_bad_conversation_sources_are_refused(db_session, test_user):
     project, ticket, meeting, chat, ctx = await _setup(db_session, test_user)
     unseen = await _meeting(db_session, project=project)
     stranger = await _make_user(
-        db_session, email=f"x-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise"
+        db_session, email=f"x-{uuid.uuid4().hex}@x.com", tier="enterprise"
     )
     unreadable = await _meeting(
         db_session, project=await _make_project(db_session, owner=stranger)

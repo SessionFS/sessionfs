@@ -85,7 +85,7 @@ async def file_db(tmp_path, monkeypatch):
 
 class TestRenamedRepoProviderIdentity:
     async def _setup(self, db, test_user, *, holder_verified: bool):
-        other = await _user(db, f"holder-{uuid.uuid4().hex[:6]}@example.com")
+        other = await _user(db, f"holder-{uuid.uuid4().hex}@example.com")
         holder_project = Project(
             id=f"proj_{uuid.uuid4().hex[:16]}", name="h",
             git_remote_normalized="github.com/acme/old-name", context_document="",
@@ -301,7 +301,7 @@ class TestRetries:
         monkeypatch.delenv("SFS_GITHUB_WEBHOOK_ALLOW_UNSIGNED", raising=False)
 
     async def _admin_headers(self, db: AsyncSession) -> dict[str, str]:
-        admin = User(id=str(uuid.uuid4()), email=f"a{uuid.uuid4().hex[:6]}@sessionfs.dev",
+        admin = User(id=str(uuid.uuid4()), email=f"a{uuid.uuid4().hex}@sessionfs.dev",
                      tier="admin", email_verified=True, created_at=_now())
         db.add(admin)
         raw = generate_api_key()

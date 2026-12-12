@@ -320,7 +320,7 @@ async def test_link_refuses_source_merged_concurrently(
 
     # (a) merged before the lock: the locked re-read sees it.
     org = await _setup(db_session, test_user)
-    email = f"m-{uuid.uuid4().hex[:6]}@vendor.example"
+    email = f"m-{uuid.uuid4().hex}@vendor.example"
     source, target = _contact(org, "Src", email=email), _contact(org, "Tgt")
     db_session.add_all([source, target])
     await db_session.commit()
@@ -372,7 +372,7 @@ async def test_link_and_delete_never_overwrite_concurrent_reassignment(
 
     org = await _setup(db_session, test_user)
     project = await _project(db_session, test_user, org=org)
-    email = f"r-{uuid.uuid4().hex[:6]}@vendor.example"
+    email = f"r-{uuid.uuid4().hex}@vendor.example"
     linkme, eraseme, elsewhere = (_contact(org, "Linkme", email=email), _contact(org, "Eraseme"),
                                   _contact(org, "Elsewhere"))
     db_session.add_all([linkme, eraseme, elsewhere])

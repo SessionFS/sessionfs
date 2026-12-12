@@ -511,6 +511,17 @@ def test_stored_input_limits_below_the_floor_read_as_the_floor():
     assert user_settings_view(user).max_input_tokens == _MIN_INPUT_TOKENS
 
 
+def test_audit_snapshot_keeps_the_stored_input_limit():
+    from sessionfs.server.routes.helper_settings import _config_snapshot
+
+    config = HelperConfig(
+        org_id="org_x", scope="org", settings=json.dumps({"max_input_tokens": 20_000})
+    )
+    # The audit "before" shows what was saved, not the floor it reads as.
+    assert _config_snapshot(config)["settings"]["max_input_tokens"] == 20_000
+    assert org_settings_view(config).max_input_tokens == _MIN_INPUT_TOKENS
+
+
 def test_stop_note_hides_odd_tool_names():
     assert helper_mod._safe_tool_name("<script>") == "an unnamed tool"
     assert helper_mod._safe_tool_name("search_sessions") == "search_sessions"

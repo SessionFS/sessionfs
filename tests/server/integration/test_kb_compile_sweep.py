@@ -173,7 +173,7 @@ async def test_select_due_projects_skips_plans_without_project_context(
     now = datetime.now(timezone.utc)
     free_user = User(
         id=str(uuid.uuid4()),
-        email=f"free-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"free-{uuid.uuid4().hex}@example.com",
         display_name="Free Owner",
         tier="free",
         created_at=now,
@@ -181,7 +181,7 @@ async def test_select_due_projects_skips_plans_without_project_context(
     )
     starter_user = User(
         id=str(uuid.uuid4()),
-        email=f"starter-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"starter-{uuid.uuid4().hex}@example.com",
         display_name="Starter Owner",
         tier="starter",
         created_at=now,
@@ -213,7 +213,7 @@ async def test_select_due_projects_overfetch_absorbs_tier_filter(
     now = datetime.now(timezone.utc)
     free_user = User(
         id=str(uuid.uuid4()),
-        email=f"free-overfetch-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"free-overfetch-{uuid.uuid4().hex}@example.com",
         display_name="Free Owner",
         tier="free",
         created_at=now,
@@ -290,7 +290,7 @@ def sweep_factory(file_engine):
 async def _sweep_user(sweep_session: AsyncSession) -> User:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"sweep-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"sweep-{uuid.uuid4().hex}@example.com",
         display_name="Sweep Owner",
         tier="pro",
         created_at=datetime.now(timezone.utc),
@@ -676,7 +676,7 @@ async def test_ineligible_projects_rotate_behind_eligible_ones(
     eligible project: the sweep stamps them so they rotate to the back."""
     free_user = User(
         id=str(uuid.uuid4()),
-        email=f"free-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"free-{uuid.uuid4().hex}@example.com",
         display_name="Free Owner",
         tier="free",
         created_at=datetime.now(timezone.utc),

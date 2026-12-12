@@ -206,7 +206,7 @@ async def test_sweep_denials_are_counted_by_reason_and_never_as_runs(
     )
     minter = User(
         id=str(uuid.uuid4()),
-        email=f"m-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"m-{uuid.uuid4().hex}@example.com",
         tier="team",
         created_at=datetime.now(timezone.utc),
     )

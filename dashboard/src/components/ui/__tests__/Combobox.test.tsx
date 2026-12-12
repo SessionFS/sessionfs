@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { Combobox, Dialog, DialogHeader, type ComboboxOption } from '../';
@@ -33,6 +33,33 @@ function Harness({
       {...rest}
     />
   );
+}
+
+/**
+ * A stand-in for a debounced server search whose results arrive only when
+ * the test calls `deliver()`. No timers, so CPU load can't make results
+ * land early (or late) relative to the keystrokes.
+ */
+function manualServer() {
+  let latestQ = '';
+  let setShownRef: ((v: string) => void) | null = null;
+  return {
+    use() {
+      const [q, setQRaw] = useState('');
+      const [shown, setShown] = useState('');
+      useEffect(() => {
+        setShownRef = setShown;
+      }, []);
+      const setQ = (v: string) => {
+        latestQ = v;
+        setQRaw(v);
+      };
+      return { q, setQ, shown };
+    },
+    deliver() {
+      act(() => setShownRef?.(latestQ));
+    },
+  };
 }
 
 describe('Combobox', () => {
@@ -141,14 +168,11 @@ describe('Combobox', () => {
 
   it('restarts from the first match when server results replace the list', async () => {
     const user = userEvent.setup();
+    const server = manualServer();
     function ServerHarness() {
-      const [q, setQ] = useState('');
-      const [shown, setShown] = useState('');
-      // Results land a moment after the keystroke, like a debounced fetch.
-      useEffect(() => {
-        const t = setTimeout(() => setShown(q), 30);
-        return () => clearTimeout(t);
-      }, [q]);
+      // Results land after the keystroke, like a debounced fetch, but only
+      // when the test delivers them.
+      const { setQ, shown } = server.use();
       const options = shown ? MANY.filter((o) => o.value.endsWith('7')) : MANY.slice(0, 5);
       return <Harness options={options} onSearchChange={setQ} />;
     }
@@ -159,20 +183,17 @@ describe('Combobox', () => {
     // Still the old page: arrow down to its third row.
     await user.keyboard('{ArrowDown}{ArrowDown}');
     expect(search).toHaveAttribute('aria-activedescendant', expect.stringMatching(/-opt-2$/));
-    await waitFor(() => expect(screen.getAllByRole('option')[0]).toHaveTextContent('P007'));
+    server.deliver();
+    expect(screen.getAllByRole('option')[0]).toHaveTextContent('P007');
     expect(search).toHaveAttribute('aria-activedescendant', expect.stringMatching(/-opt-0$/));
   });
 
   it('ignores Enter and clicks while server results are still for an older query', async () => {
     const onChange = vi.fn();
     const user = userEvent.setup();
+    const server = manualServer();
     function SlowServer() {
-      const [q, setQ] = useState('');
-      const [shown, setShown] = useState('');
-      useEffect(() => {
-        const t = setTimeout(() => setShown(q), 80);
-        return () => clearTimeout(t);
-      }, [q]);
+      const { q, setQ, shown } = server.use();
       const options = shown ? MANY.filter((o) => o.label.endsWith(`Project ${shown}`)) : MANY.slice(0, 5);
       return <Harness options={options} onSearchChange={setQ} pending={q !== shown} onChange={onChange} />;
     }
@@ -191,7 +212,8 @@ describe('Combobox', () => {
     expect(onChange).not.toHaveBeenCalled();
 
     // Once the results for "42" arrive, Enter picks the first match.
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
+    server.deliver();
+    expect(screen.getAllByRole('option')).toHaveLength(1);
     expect(search).toHaveAttribute('aria-activedescendant', expect.stringMatching(/-opt-0$/));
     await user.keyboard('{Enter}');
     expect(onChange).toHaveBeenCalledWith('P042');

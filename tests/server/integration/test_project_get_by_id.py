@@ -18,7 +18,7 @@ from sessionfs.server.db.models import ApiKey, Project, User
 async def _other_user(db: AsyncSession) -> str:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"other-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"other-{uuid.uuid4().hex}@example.com",
         display_name="Other",
         tier="pro",
         email_verified=True,

@@ -329,6 +329,8 @@ REPLY_MAX_TOKENS = 32_000
 REPLY_FALLBACK_TOKENS = 8_192
 # Smallest answer limit worth a call: below it the token budget is spent.
 MIN_REPLY_TOKENS = 1_024
+# How many times a refused answer limit is lowered before the call fails.
+_MAX_LIMIT_RETRIES = 3
 
 
 def _rejects_max_tokens(exc: BaseException) -> bool:
@@ -345,6 +347,36 @@ def _rejects_max_tokens(exc: BaseException) -> bool:
         name in text
         for name in ("max_tokens", "max_completion_tokens", "maxoutputtokens", "max_output_tokens")
     )
+
+
+_LIMIT_NUMBER = re.compile(r"\d[\d,]*")
+
+
+def _lower_reply_limit(exc: BaseException, sent: int) -> int | None:
+    """The answer limit to retry at after a 400 refusing ``sent`` as the
+    output-token limit, or None when the error is something else or no
+    useful lower limit is left.
+
+    Providers usually name the model's own limit ("max_tokens: 32000 > 8192",
+    "supports at most 4096 completion tokens"): the largest number in the
+    message below ``sent`` is used. Without one, the fallback limit, then
+    half of what was sent."""
+    if not _rejects_max_tokens(exc):
+        return None
+    try:
+        text = getattr(exc, "response").text or ""
+    except Exception:  # noqa: BLE001
+        text = ""
+    named = [
+        int(m.replace(",", ""))
+        for m in _LIMIT_NUMBER.findall(text[:2000])
+        if len(m.replace(",", "")) <= 9
+    ]
+    named = [n for n in named if MIN_REPLY_TOKENS <= n < sent]
+    if named:
+        return max(named)
+    lower = REPLY_FALLBACK_TOKENS if REPLY_FALLBACK_TOKENS < sent else sent // 2
+    return lower if lower >= MIN_REPLY_TOKENS else None
 
 
 def model_error_detail(exc: BaseException, api_key: str) -> str:
@@ -648,7 +680,8 @@ async def run_review(
             return await conclude("token budget reached", "budget_tokens")
         reported: dict[str, int] = {}
         reply = None
-        for attempt in range(2):
+        # A refused answer limit is lowered at most this many times.
+        for attempt in range(_MAX_LIMIT_RETRIES + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return await conclude("time budget reached", "budget_seconds")
@@ -673,11 +706,17 @@ async def run_review(
             except asyncio.TimeoutError:
                 return await conclude("time budget reached", "budget_seconds")
             except Exception as exc:  # noqa: BLE001 - provider errors vary
-                if attempt == 0 and reply_cap > REPLY_FALLBACK_TOKENS and _rejects_max_tokens(exc):
-                    # This model's own output limit is lower: retry once at
-                    # the fallback and keep it for the rest of the review.
-                    reply_limit = REPLY_FALLBACK_TOKENS
-                    reply_cap = REPLY_FALLBACK_TOKENS
+                lower = (
+                    _lower_reply_limit(exc, reply_cap)
+                    if attempt < _MAX_LIMIT_RETRIES
+                    else None
+                )
+                if lower is not None:
+                    # This model's own output limit is lower: retry at the
+                    # limit it named (or a step down) and keep it for the
+                    # rest of the review.
+                    reply_limit = lower
+                    reply_cap = lower
                     continue
                 out.local_detail = model_error_detail(exc, settings.api_key)
                 return await conclude(
@@ -692,6 +731,19 @@ async def run_review(
         reply = reply if isinstance(reply, str) else ""
         out.output_tokens += reported.get("output_tokens", estimate_tokens(reply))
         parsed = parse_reply(reply)
+        if (
+            parsed is None
+            and not reply.strip()
+            and reply_cap < reply_limit
+            and reported.get("output_tokens", 0) >= reply_cap * 0.95
+        ):
+            # Under a tight budget a thinking model can spend the whole
+            # answer limit before writing anything: that is the budget
+            # running out, not a malformed reply.
+            return await conclude(
+                "token budget reached: the model used its whole answer limit before replying",
+                "budget_tokens",
+            )
         if parsed is None:
             if retried:
                 return await conclude("the model reply was not valid review JSON", "malformed_output")

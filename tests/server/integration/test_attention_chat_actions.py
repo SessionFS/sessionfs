@@ -23,6 +23,7 @@ from sessionfs.server.db.models import (
 from sessionfs.server.services import attention as svc
 from tests.server.integration.test_attention_feed import (
     NOW,
+    _fresh_now,  # noqa: F401 — autouse: a fresh NOW for every test
     _feed,
     _h,
     _id,

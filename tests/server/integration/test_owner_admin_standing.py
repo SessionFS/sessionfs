@@ -37,7 +37,7 @@ from sessionfs.server.roles import ADMIN_ROLES, roles_at_least
 async def _make_user(db: AsyncSession, name: str) -> tuple[User, str]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier="team",
         email_verified=True,

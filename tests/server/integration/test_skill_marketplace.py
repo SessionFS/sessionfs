@@ -2357,7 +2357,7 @@ async def test_org_projects_below_team_cannot_request_or_approve(
 async def _platform_admin_headers(db: AsyncSession) -> tuple[User, dict]:
     admin = User(
         id=str(uuid.uuid4()),
-        email=f"platform-admin-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"platform-admin-{uuid.uuid4().hex}@example.com",
         display_name="Platform Admin",
         tier="admin",
         created_at=datetime.now(timezone.utc),

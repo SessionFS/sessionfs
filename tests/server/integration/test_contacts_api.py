@@ -147,7 +147,7 @@ async def test_dedupe_and_dlp(
 ) -> None:
     settings = json.dumps({"dlp": {"enabled": True, "mode": "redact", "categories": ["secrets"]}})
     org = await _setup(db_session, test_user, settings=settings)
-    member = await _user(db_session, "Mem", email=f"mem-{uuid.uuid4().hex[:6]}@acme.example")
+    member = await _user(db_session, "Mem", email=f"mem-{uuid.uuid4().hex}@acme.example")
     await _member(db_session, org, member)
 
     first = await _create(client, auth_headers, org.id, email="a@vendor.example")
@@ -397,7 +397,7 @@ async def test_link_on_verified_email_moves_open_tickets(
     hidden = await _project(db_session, test_user, org=org)
     await db_session.execute(update(Project).where(Project.id == hidden.id).values(org_id=None))
     await db_session.commit()
-    email = f"new-{uuid.uuid4().hex[:6]}@vendor.example"
+    email = f"new-{uuid.uuid4().hex}@vendor.example"
     contact = await _create(client, auth_headers, org.id, email=email)
     t_open = (await client.post(f"/api/v1/projects/{project.id}/tickets", headers=auth_headers,
                                 json={"title": "o", "assigned_contact_id": contact["id"]})).json()
@@ -443,7 +443,7 @@ async def test_invite_accept_links_contact(
 
     org = await _setup(db_session, test_user)
     project = await _project(db_session, test_user, org=org)
-    email = f"inv-{uuid.uuid4().hex[:6]}@vendor.example"
+    email = f"inv-{uuid.uuid4().hex}@vendor.example"
     contact = await _create(client, auth_headers, org.id, email=email)
     ticket = (await client.post(f"/api/v1/projects/{project.id}/tickets", headers=auth_headers,
                                 json={"title": "o", "assigned_contact_id": contact["id"]})).json()

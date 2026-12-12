@@ -156,7 +156,7 @@ async def test_search_and_list_filter_by_kind(db_session, test_user):
 async def test_deleted_and_foreign_chats_are_hidden(db_session, test_user):
     project = await _make_project(db_session, owner=test_user)
     gone = await _chat(db_session, project=project, deleted=True)
-    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex}@x.com", tier="enterprise")
     foreign = await _chat(db_session, project=await _make_project(db_session, owner=stranger))
     ctx = _ctx(db_session, test_user, audit=RecordingSink())
     listed = await _run(ctx, "list_recent_meetings", {"kind": "all"})
@@ -173,7 +173,7 @@ async def test_chat_citation_validation(db_session, test_user):
     chat = await _chat(db_session, project=project)
     unseen = await _chat(db_session, project=project)
     meeting = await _meeting(db_session, project=project, content="a\nb\nc")
-    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex}@x.com", tier="enterprise")
     unreadable = await _chat(db_session, project=await _make_project(db_session, owner=stranger))
     seen_ids = {chat.id, meeting.id, unreadable.id}
 

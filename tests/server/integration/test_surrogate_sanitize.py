@@ -27,7 +27,7 @@ from sessionfs.server.db.models import ApiKey, Session, User
 async def _make_user(db: AsyncSession) -> tuple[User, dict[str, str]]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"alice-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"alice-{uuid.uuid4().hex}@example.com",
         display_name="Alice",
         tier="team",
         email_verified=True,

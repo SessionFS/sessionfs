@@ -68,9 +68,12 @@ describe('Layout shell and Help page', () => {
         </Routes>
       </MemoryRouter>,
     );
-    await screen.findByRole('heading', { name: 'Sessions' });
+    await screen.findByRole('heading', { name: 'Sessions' }, { timeout: 10_000 });
+    // axe over the whole shell (sidebar, top bar, badges) takes ~1 s alone and
+    // several times that under a full parallel run, past the 5 s default.
+    // Overrunning also left axe "already running" for the Help test below.
     expect(await axe(container)).toHaveNoViolations();
-  });
+  }, 60_000);
 
   it('Help page has no axe violations', async () => {
     Object.defineProperty(navigator, 'clipboard', {

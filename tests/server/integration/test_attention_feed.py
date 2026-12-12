@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -44,7 +45,20 @@ from sessionfs.server.services import attention as svc
 
 pytestmark = pytest.mark.asyncio
 
+# The test's "now", compared against the server clock (due reminders, the
+# 7-day windows, snooze-until). Set fresh for every test by the fixture below:
+# a value taken at import drifts by however long the earlier tests in this
+# worker took, which moves items across those windows.
 NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_now(request, monkeypatch):
+    """Per-test NOW here and in a module that imported it (with this fixture)."""
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(sys.modules[__name__], "NOW", now)
+    if getattr(request.module, "NOW", None) is not None:
+        monkeypatch.setattr(request.module, "NOW", now)
 
 
 def _id(prefix: str) -> str:
@@ -54,7 +68,7 @@ def _id(prefix: str) -> str:
 async def _user(db: AsyncSession, name: str = "alice", tier: str = "team") -> tuple[User, str]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier=tier,
         email_verified=True,
@@ -459,7 +473,9 @@ async def test_slow_or_broken_provider_is_a_section_error(
     await _ticket(db_session, p, me, assigned_user_id=me.id)
 
     async def slow(ctx):
-        await asyncio.sleep(5)
+        # Never touches the database: the time limit cancels it mid-sleep,
+        # and a cancelled query would poison the shared test connection.
+        await asyncio.sleep(30)
         return [], 0
 
     async def broken(ctx):
@@ -469,9 +485,23 @@ async def test_slow_or_broken_provider_is_a_section_error(
     providers = [(n, slow if n == "knowledge_changes" else broken if n == "proof" else f)
                  for n, f in providers]
     monkeypatch.setattr(svc, "PROVIDERS", providers)
-    # Long enough that no real (in-memory SQLite) query is ever cancelled:
-    # cancelling one mid-query would invalidate the shared test connection.
-    monkeypatch.setattr(svc, "PROVIDER_TIMEOUT_S", 1.0)
+    # The limit is short only while the slow stub runs. The real providers
+    # keep the generous test limit (conftest), so no real query is ever
+    # cancelled however loaded the runner is. On SQLite providers run one
+    # after another, so the short limit applies to the stub alone.
+    real_run_provider = svc._run_provider
+
+    async def run_provider(ctx, name, fn):
+        if fn is not slow:
+            return await real_run_provider(ctx, name, fn)
+        generous = svc.PROVIDER_TIMEOUT_S
+        svc.PROVIDER_TIMEOUT_S = 0.1
+        try:
+            return await real_run_provider(ctx, name, fn)
+        finally:
+            svc.PROVIDER_TIMEOUT_S = generous
+
+    monkeypatch.setattr(svc, "_run_provider", run_provider)
     body = await _feed(client, key)
     assert body["sections"]["knowledge_changes"] == {"count": 0, "error": "couldn't load", "truncated": False}
     assert body["sections"]["proof"] == {"count": 0, "error": "couldn't load", "truncated": False}

@@ -328,7 +328,7 @@ async def test_owner_not_eligible_has_no_existence_leak(
     bodies = []
     for owner in (
         outsider.email,  # exists, can't read the source
-        f"nobody-{uuid.uuid4().hex[:6]}@example.com",  # doesn't exist
+        f"nobody-{uuid.uuid4().hex}@example.com",  # doesn't exist
         str(uuid.uuid4()),  # unknown id
         inactive.id,  # inactive
     ):

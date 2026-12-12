@@ -42,7 +42,7 @@ def _now() -> datetime:
 async def _user(db: AsyncSession, name: str) -> tuple[User, dict]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name,
         tier="enterprise",
         email_verified=True,

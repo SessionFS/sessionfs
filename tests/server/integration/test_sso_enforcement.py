@@ -55,7 +55,7 @@ async def _make_user(
     """Create a User + ApiKey, return (user, raw_key)."""
     user = User(
         id=str(uuid.uuid4()),
-        email=email or f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=email or f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier=tier,
         email_verified=True,
@@ -87,7 +87,7 @@ async def _make_user_with_sso_key(
     """Create a User + an sso_minted ApiKey."""
     user = User(
         id=str(uuid.uuid4()),
-        email=email or f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=email or f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name.capitalize(),
         tier=tier,
         email_verified=True,

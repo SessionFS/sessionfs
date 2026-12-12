@@ -160,7 +160,7 @@ async def test_outsider_and_foreign_org_meetings_never_visible(db_session, test_
     mine = await _make_project(db_session, owner=test_user, org=org)
     mine_m = await _meeting(db_session, project=mine, title="Mine")
 
-    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    stranger = await _make_user(db_session, email=f"s-{uuid.uuid4().hex}@x.com", tier="enterprise")
     foreign_org = await _make_org(db_session, tier="enterprise")
     await _add_member(db_session, org=foreign_org, user=stranger, role="owner")
     foreign = await _make_project(db_session, owner=stranger, org=foreign_org)
@@ -225,7 +225,7 @@ async def test_group_scope_includes_group_and_member_project_meetings(db_session
 @pytest.mark.asyncio
 async def test_group_meetings_need_group_standing_and_plan(db_session, test_user):
     org = await _make_org(db_session, tier="enterprise")
-    owner = await _make_user(db_session, email=f"o-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"o-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
     project = await _make_project(db_session, owner=owner, org=org)
@@ -299,7 +299,7 @@ async def test_search_returns_matching_lines(db_session, test_user):
 async def test_list_my_meeting_actions_via_user_and_represented_persona(db_session, test_user):
     org = await _make_org(db_session, tier="enterprise")
     await _add_member(db_session, org=org, user=test_user, role="admin")
-    teammate = await _make_user(db_session, email=f"t-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    teammate = await _make_user(db_session, email=f"t-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=teammate, role="member")
     project = await _make_project(db_session, owner=test_user, org=org)
     group = await _group(db_session, org, test_user, members=[project])
@@ -383,7 +383,7 @@ async def test_list_my_meeting_actions_via_user_and_represented_persona(db_sessi
     assert "task for mine_user" not in theirs
 
     # Nothing assigned: say so.
-    third = await _make_user(db_session, email=f"n-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    third = await _make_user(db_session, email=f"n-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=third, role="member")
     none = await _run(_ctx(db_session, third, audit=RecordingSink()), "list_my_meeting_actions", {})
     assert "No meeting action items" in none.content
@@ -399,7 +399,7 @@ async def test_citation_validation(db_session, test_user):
     unseen = await _meeting(db_session, project=project, content="a\nb")
     elsewhere = await _meeting(db_session, project=other, content="a\nb\nc")
     gone = await _meeting(db_session, project=project, content="a\nb", deleted=True)
-    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    stranger = await _make_user(db_session, email=f"x-{uuid.uuid4().hex}@x.com", tier="enterprise")
     foreign = await _make_project(db_session, owner=stranger)
     unreadable = await _meeting(db_session, project=foreign, content="a\nb")
 
@@ -782,7 +782,7 @@ async def test_restricted_project_visibility_limits_meetings(db_session, test_us
     org = await _make_org(db_session, tier="enterprise")
     org.settings = _json.dumps({"general": {"restrict_project_visibility": True}})
     await db_session.commit()
-    owner = await _make_user(db_session, email=f"r-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"r-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=owner, role="owner")
     await _add_member(db_session, org=org, user=test_user, role="member")
     hidden = await _make_project(db_session, owner=owner, org=org)
@@ -805,7 +805,7 @@ async def test_restricted_project_visibility_limits_meetings(db_session, test_us
 @pytest.mark.asyncio
 async def test_captured_session_reader_reaches_project_meetings(db_session, test_user):
     org = await _make_org(db_session, tier="enterprise")
-    owner = await _make_user(db_session, email=f"c-{uuid.uuid4().hex[:6]}@x.com", tier="enterprise")
+    owner = await _make_user(db_session, email=f"c-{uuid.uuid4().hex}@x.com", tier="enterprise")
     await _add_member(db_session, org=org, user=owner, role="owner")
     project = await _make_project(db_session, owner=owner, org=org)
     other = await _make_project(db_session, owner=owner, org=org)

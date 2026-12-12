@@ -36,6 +36,7 @@ from sessionfs.server.db.models import (
 )
 from tests.server.integration.test_attention_feed import (
     NOW,
+    _fresh_now,  # noqa: F401 — autouse: a fresh NOW for every test
     _feed,
     _h,
     _id,

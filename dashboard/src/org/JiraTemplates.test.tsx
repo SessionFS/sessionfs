@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -28,6 +28,15 @@ const client = {
   listTickets: vi.fn(),
 };
 const addToast = vi.fn();
+
+// Nothing here waits on a timer: every async step is a mocked request or a
+// React commit. Under a full parallel run those still take several times
+// longer than alone, and the editor tests chain a dozen interactions plus an
+// axe pass, which used to overrun the 5 s test / 1 s find defaults. A test
+// cut off mid-axe also left axe "already running" for the next one. These
+// are upper bounds, not waits: a passing test finishes as soon as it can.
+configure({ asyncUtilTimeout: 10_000 });
+const EDITOR_TEST_TIMEOUT_MS = 30_000;
 
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => mockAuth() }));
 vi.mock('../hooks/useToast', () => ({ useToast: () => ({ addToast }) }));
@@ -93,7 +102,7 @@ function editor(initial?: JiraTemplate, onSaved = vi.fn()) {
   );
 }
 
-describe('TemplatesSection', () => {
+describe('TemplatesSection', { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
   it('lists built-ins read-only and custom templates with actions', async () => {
     const { container } = renderNode(<TemplatesSection orgId="org_x" />);
     expect(await screen.findByText('Design Lite')).toBeInTheDocument();
@@ -126,7 +135,7 @@ describe('TemplatesSection', () => {
   });
 });
 
-describe('TemplateEditorDialog', () => {
+describe('TemplateEditorDialog', { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
   it('offers only the source fields a verbatim section can render', async () => {
     const { container } = editor();
     const user = userEvent.setup();

@@ -42,7 +42,7 @@ def _now() -> datetime:
 async def _user(db: AsyncSession, name: str, email: str | None = None) -> User:
     user = User(
         id=str(uuid.uuid4()),
-        email=email or f"{name}-{uuid.uuid4().hex[:6]}@example.com",
+        email=email or f"{name}-{uuid.uuid4().hex}@example.com",
         display_name=name,
         tier="pro",
         email_verified=True,

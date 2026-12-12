@@ -95,7 +95,7 @@ async def _make_org_with_admin(
     db_session.add(org)
     await db_session.flush()
     admin_user, raw = await _make_user_with_key(
-        db_session, f"admin-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"admin-{uuid.uuid4().hex}@x.com"
     )
     db_session.add(
         OrgMember(
@@ -113,7 +113,7 @@ async def _add_member(
     db_session: AsyncSession, org: Organization, role: str = "member"
 ) -> tuple[User, str]:
     user, raw = await _make_user_with_key(
-        db_session, f"{role}-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"{role}-{uuid.uuid4().hex}@x.com"
     )
     db_session.add(
         OrgMember(
@@ -361,7 +361,7 @@ async def test_non_member_user_id_rejected(
 ):
     org, _admin, admin_raw = await _make_org_with_admin(db_session)
     stranger, _ = await _make_user_with_key(
-        db_session, f"stranger-{uuid.uuid4().hex[:6]}@x.com"
+        db_session, f"stranger-{uuid.uuid4().hex}@x.com"
     )
     resp = await client.post(
         f"/api/v1/orgs/{org.id}/trusted-reviewers",

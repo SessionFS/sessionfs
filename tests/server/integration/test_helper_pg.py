@@ -89,7 +89,7 @@ def _request():
 async def _seed_user_and_conversation(factory) -> tuple[User, HelperConversation]:
     user = User(
         id=str(uuid.uuid4()),
-        email=f"{uuid.uuid4().hex[:6]}@example.com",
+        email=f"{uuid.uuid4().hex}@example.com",
         display_name="PG Helper",
         tier="enterprise",
         email_verified=True,
