@@ -61,14 +61,49 @@ def auto_promotable_evidence_clauses() -> list:
     ]
 
 
-def compile_work_condition():
-    """One boolean expression: an entry counts toward the next compile when it
-    is either a pending claim or auto-promotable evidence (the sweep selects
-    on this, so a project whose only new material is evidence still gets
-    compiled and the evidence is promoted + folded in the same pass)."""
+def promotable_note_clauses() -> list:
+    """WHERE clauses for a note that the compile now folds into a claim.
+
+    Mirrors the bulk-promote gate (claim_class='note', confidence >= 0.8,
+    length(content) >= 50, not dismissed, not superseded, not held by an
+    approval policy) plus the Phase 2b survival predicates (compiled_at
+    IS NULL, current/aging freshness) so the count matches what Phase 2b
+    sees after promotion. Reader-authored notes are excluded at promotion
+    time (the editor check is per-project and not expressible in the
+    cross-project sweep SQL), so this is an upper bound for the sweep.
+    """
+    return [
+        KnowledgeEntry.claim_class == "note",
+        KnowledgeEntry.dismissed == False,  # noqa: E712
+        KnowledgeEntry.compiled_at.is_(None),
+        KnowledgeEntry.superseded_by.is_(None),
+        KnowledgeEntry.confidence >= 0.8,
+        func.length(KnowledgeEntry.content) >= 50,
+        KnowledgeEntry.approval_pending == False,  # noqa: E712
+        KnowledgeEntry.freshness_class.in_(["current", "aging"]),
+    ]
+
+
+def pending_work_condition():
+    """Claims plus auto-promotable evidence — the ``pending_claims`` count on
+    the status surfaces, which keeps its pre-note meaning. Notes are counted
+    separately as ``eligible_notes`` via :func:`promotable_note_clauses`."""
     return or_(
         and_(*pending_claim_clauses()),
         and_(*auto_promotable_evidence_clauses()),
+    )
+
+
+def compile_work_condition():
+    """One boolean expression: an entry counts toward the next compile when it
+    is a pending claim, auto-promotable evidence, or a promotable note (the
+    sweep selects on this, so a project whose only new material is evidence or
+    an eligible note still gets compiled and the entry is promoted + folded in
+    the same pass)."""
+    return or_(
+        and_(*pending_claim_clauses()),
+        and_(*auto_promotable_evidence_clauses()),
+        and_(*promotable_note_clauses()),
     )
 
 

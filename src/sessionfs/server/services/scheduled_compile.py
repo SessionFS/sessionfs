@@ -12,7 +12,9 @@ or auto-promotable evidence) AND either:
   ('nightly' = 24h, 'weekly' = 7d; a project never compiled before is
   immediately due), or
 * it has reached ``compile_after_claims`` pending work items (this fires
-  regardless of schedule, so 'off' still compiles on threshold).
+  regardless of schedule, so 'off' still compiles on threshold). Notes that
+  compile would promote count toward the schedule windows but not toward
+  this threshold.
 
 Projects with no pending work, and projects whose plan does not include the
 ``project_context`` feature (Free/Starter), are never selected.
@@ -37,7 +39,10 @@ from sessionfs.server.db.models import (
     ProjectGroupAccess,
     User,
 )
-from sessionfs.server.services.knowledge import compile_work_condition
+from sessionfs.server.services.knowledge import (
+    compile_work_condition,
+    pending_work_condition,
+)
 from sessionfs.server.tier_gate import resolve_project_plan_tiers
 from sessionfs.server.tiers import get_features_for_tier
 
@@ -78,7 +83,17 @@ def _compile_work_subquery():
     return (
         select(
             KnowledgeEntry.project_id.label("project_id"),
-            func.count(KnowledgeEntry.id).label("pending"),
+            # ``pending``: claims + auto-promotable evidence (what the
+            # compile_after_claims threshold has always counted). ``work``:
+            # pending plus promotable notes; any work makes a project
+            # eligible for its nightly/weekly window. Notes are kept out of
+            # the threshold so reader-authored notes (counted here, never
+            # promoted) can select a project at most once per schedule
+            # window and can never make it re-selected every sweep.
+            func.count(KnowledgeEntry.id)
+            .filter(pending_work_condition())
+            .label("pending"),
+            func.count(KnowledgeEntry.id).label("work"),
         )
         .where(compile_work_condition())
         .group_by(KnowledgeEntry.project_id)

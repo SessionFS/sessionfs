@@ -313,6 +313,30 @@ def project_show() -> None:
     if after_claims is not None:
         schedule_line += f" (compile after {after_claims} pending claims)"
     console.print(f"[bold]Compile:[/bold] {schedule_line}")
+
+    # Stale-context hint (kb-stale-visible): how long since the last compile
+    # and how much work is waiting. If the status endpoint fails (e.g. an older
+    # server without it), print nothing extra instead of crashing.
+    try:
+        status = asyncio.run(
+            _api_request(
+                "GET",
+                f"/api/v1/projects/{result['id']}/compile-status",
+                api_url,
+                api_key,
+            )
+        )
+    except Exception:  # noqa: BLE001 - a hint must never break `sfs project show`
+        status = None
+    if status is not None and status.get("_status") is None:
+        days = status.get("days_since_compile")
+        updates = (status.get("pending_claims") or 0) + (status.get("eligible_notes") or 0)
+        age = "never" if days is None else f"{days} day{'s' if days != 1 else ''} ago"
+        update_word = "update" if updates == 1 else "updates"
+        console.print(f"Last compile: {age} · {updates} {update_word} waiting")
+        if schedule == "off" and updates > 0:
+            console.print("[dim]Turn on auto-refresh: sfs project compile-schedule nightly[/dim]")
+
     console.print()
     console.print(result.get("context_document", ""))
 

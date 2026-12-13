@@ -109,47 +109,63 @@ class BulkPromoteResult:
         }
 
 
-async def promote_eligible_notes(
+async def promote_notes_in_txn(
     db: AsyncSession,
-    project_id: str,
+    project: Optional[Project],
     *,
-    user_id: str,
+    user_id: Optional[str],
     min_length: int = _PROMOTE_GATE_LENGTH,
     min_confidence: float = _PROMOTE_GATE_CONFIDENCE,
     set_confidence: Optional[float] = None,
     entry_type: Optional[str] = None,
     dry_run: bool = True,
-    project: Optional[Project] = None,
     include_reader_notes: bool = False,
+    mark_duplicates_superseded: bool = False,
 ) -> BulkPromoteResult:
-    """Promote eligible note entries to claim in one operation.
+    """The per-note eligibility decision + flip, WITHOUT committing.
+
+    Runs the whole bulk-promote gate (reader exclusion, dismissal,
+    supersession, entry-type filter, length, confidence, near-duplicate,
+    approval policies) and flips passing notes to claims in the current
+    transaction, but leaves the commit to the caller. Used by
+    :func:`promote_eligible_notes` (which commits) and by the compiler's
+    housekeeping pass (which folds the writes into its single atomic
+    compile commit).
 
     Args:
-      db: AsyncSession (caller manages transaction; we commit at the end).
-      project_id: project to scan.
-      user_id: stamped onto `promoted_by` on the rows we flip.
-      min_length: skip entries with content shorter than this. Matches the
-        single-entry promote gate (50 chars) by default.
+      db: AsyncSession (caller manages the transaction and commit).
+      project: the project row; needed to tell editors' notes from
+        readers'. Pass None to consider every note (legacy callers that
+        only had a project_id).
+      user_id: stamped onto `promoted_by` on the rows we flip, and the actor
+        for approval requests. None for a scheduled compile, which acts for
+        nobody (same as the evidence auto-promote path).
+      min_length: skip entries with content shorter than this.
       min_confidence: ONLY used when set_confidence is None — entries
-        below this stay note-class. Matches the 0.8 single-entry gate.
+        below this stay note-class.
       set_confidence: when provided, override each candidate's confidence
-        BEFORE the near-duplicate check. Used by the CLI/MCP
-        `--confidence` flag — the caller is asserting "these notes are
-        claim-worthy at this confidence."
+        BEFORE the near-duplicate check.
       entry_type: optional filter — only consider this entry_type.
-      project: the project row; needed to tell editors' notes from readers'.
-        Without it every note is considered (legacy callers).
       include_reader_notes: consider notes written by non-editors too.
-      dry_run: when True (default), compute the eligibility decision but
-        make zero writes. The returned result still shows what WOULD
-        happen (promoted_ids includes the entries that would have
-        flipped). Default is True so the surface is safe-by-default.
+      dry_run: when True, compute the eligibility decision but make zero
+        writes (except when mark_duplicates_superseded, which is a
+        compile-path-only option that only writes on the real path).
+      mark_duplicates_superseded: when True, a note skipped ONLY because
+        it near-duplicates an active claim is stamped with
+        `superseded_by=<that claim id>` so it leaves the promotable-notes
+        pool for the next sweep. Only applies on the non-dry-run path and
+        only to the compile path (the bulk endpoint keeps its current
+        behaviour of leaving duplicates untouched).
 
-    Returns: BulkPromoteResult with promoted count, skipped count,
-    per-reason breakdown, the list of promoted ids, and an echo of
-    dry_run.
+    Returns: BulkPromoteResult (never commits).
     """
     result = BulkPromoteResult(dry_run=dry_run)
+    project_id = project.id if project is not None else None
+    if project_id is None:
+        # A legacy caller without a project row cannot know the project id;
+        # nothing to do — but this is unreachable from the current callers
+        # (promote_eligible_notes resolves the project first).
+        return result
 
     # Fetch every note in the project. We do NOT pre-filter on length
     # or confidence in SQL because we want the per-reason breakdown in
@@ -158,19 +174,27 @@ async def promote_eligible_notes(
     # in-memory work.
     notes = (
         await db.execute(
-            select(KnowledgeEntry).where(
+            select(KnowledgeEntry)
+            .where(
                 KnowledgeEntry.project_id == project_id,
                 KnowledgeEntry.claim_class == "note",
             )
+            # The compile's housekeeping runs bulk UPDATEs (decay, freshness)
+            # with synchronize_session=False before this read; re-read the
+            # rows so the confidence gate sees post-decay values, not the
+            # identity map's stale copies.
+            .execution_options(populate_existing=True)
         )
     ).scalars().all()
 
     # Pre-fetch active claims ONCE for near-duplicate comparison instead
     # of re-querying inside the loop. The single-entry promote endpoint
-    # caps at 50 recent claims; we keep parity.
+    # caps at 50 recent claims; we keep parity. Selecting id alongside
+    # content lets the compile path stamp `superseded_by` on near-duplicate
+    # notes so they leave the promotable pool.
     existing_claims = (
         await db.execute(
-            select(KnowledgeEntry.content)
+            select(KnowledgeEntry.id, KnowledgeEntry.content)
             .where(
                 KnowledgeEntry.project_id == project_id,
                 KnowledgeEntry.claim_class == "claim",
@@ -180,7 +204,8 @@ async def promote_eligible_notes(
             .limit(_RECENT_CLAIMS_LIMIT)
         )
     ).all()
-    existing_claim_texts = [c[0] for c in existing_claims if c[0]]
+    existing_claim_texts = [c[1] for c in existing_claims if c[1]]
+    existing_claim_ids = [c[0] for c in existing_claims if c[1]]
 
     now = datetime.now(timezone.utc)
 
@@ -195,14 +220,11 @@ async def promote_eligible_notes(
         kb_promotion_gate,
     )
 
-    if project is None:
-        project = await db.get(Project, project_id)
     kb_policies = (
         await active_kb_policies(db, project.org_id)
         if project is not None and project.org_id
         else []
     )
-    gated = False
 
     for entry in notes:
         # 0. Reader-authored notes (same rule as editor_authored_clause:
@@ -241,12 +263,23 @@ async def promote_eligible_notes(
                 continue
         # 7. Near-duplicate
         is_dup = False
-        for existing in existing_claim_texts:
+        dup_claim_id: int | None = None
+        for cid, existing in zip(existing_claim_ids, existing_claim_texts):
             if word_overlap(entry.content, existing) > _NEAR_DUPLICATE_THRESHOLD:
                 is_dup = True
+                dup_claim_id = cid
                 break
         if is_dup:
             result._bump_skip("duplicate")
+            # Compile path only: stamp the near-duplicate note so it stops
+            # being counted as promotable work on the next sweep (it is
+            # already represented by the claim it duplicates).
+            if mark_duplicates_superseded and not dry_run and dup_claim_id is not None:
+                entry.superseded_by = dup_claim_id
+                entry.supersession_reason = (
+                    "Auto-superseded at compile: near-duplicate of an active claim"
+                )
+                entry.freshness_class = "superseded"
             continue
 
         # 8. Approval policies (A2). A dry run only reports what would be
@@ -260,7 +293,6 @@ async def promote_eligible_notes(
                 if warning not in result.warnings:
                     result.warnings.append(warning)
             if gate.blocked:
-                gated = True
                 result.approval_pending_ids.append(entry.id)
                 result._bump_skip("approval_pending")
                 continue
@@ -275,6 +307,7 @@ async def promote_eligible_notes(
         # would report both as promoted while the confirmed run would
         # skip one — breaking the "inspect-then-mutate" safety contract.
         existing_claim_texts.append(entry.content)
+        existing_claim_ids.append(entry.id)
         if not dry_run:
             if set_confidence is not None and (
                 entry.confidence is None or entry.confidence < set_confidence
@@ -289,7 +322,65 @@ async def promote_eligible_notes(
 
                 await apply_pending_supersede(db, entry, actor_id=user_id)
 
-    if not dry_run and (result.promoted > 0 or gated):
+    return result
+
+
+async def promote_eligible_notes(
+    db: AsyncSession,
+    project_id: str,
+    *,
+    user_id: str,
+    min_length: int = _PROMOTE_GATE_LENGTH,
+    min_confidence: float = _PROMOTE_GATE_CONFIDENCE,
+    set_confidence: Optional[float] = None,
+    entry_type: Optional[str] = None,
+    dry_run: bool = True,
+    project: Optional[Project] = None,
+    include_reader_notes: bool = False,
+) -> BulkPromoteResult:
+    """Promote eligible note entries to claim in one operation.
+
+    Wraps :func:`promote_notes_in_txn` (the non-committing per-note gate +
+    flip) and commits exactly as before: when not dry-run and something was
+    promoted or held by an approval policy.
+
+    Args:
+      db: AsyncSession (caller manages transaction; we commit at the end).
+      project_id: project to scan.
+      user_id: stamped onto `promoted_by` on the rows we flip.
+      min_length: skip entries with content shorter than this. Matches the
+        single-entry promote gate (50 chars) by default.
+      min_confidence: ONLY used when set_confidence is None — entries
+        below this stay note-class. Matches the 0.8 single-entry gate.
+      set_confidence: when provided, override each candidate's confidence
+        BEFORE the near-duplicate check.
+      entry_type: optional filter — only consider this entry_type.
+      project: the project row; needed to tell editors' notes from readers'.
+        Without it every note is considered (legacy callers).
+      include_reader_notes: consider notes written by non-editors too.
+      dry_run: when True (default), compute the eligibility decision but
+        make zero writes.
+
+    Returns: BulkPromoteResult with promoted count, skipped count,
+    per-reason breakdown, the list of promoted ids, and an echo of
+    dry_run.
+    """
+    if project is None:
+        project = await db.get(Project, project_id)
+
+    result = await promote_notes_in_txn(
+        db,
+        project,
+        user_id=user_id,
+        min_length=min_length,
+        min_confidence=min_confidence,
+        set_confidence=set_confidence,
+        entry_type=entry_type,
+        dry_run=dry_run,
+        include_reader_notes=include_reader_notes,
+    )
+
+    if not dry_run and (result.promoted > 0 or result.approval_pending_ids):
         await db.commit()
 
     return result

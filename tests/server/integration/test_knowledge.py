@@ -3525,3 +3525,289 @@ async def test_new_project_backfill_reads_only_the_creators_sessions(
         "proj_backfill", remote, test_user.id, blob_store
     )
     assert seen == [ids[test_user.id]]
+
+
+# ── kb-stale-visible — compile folds gate-passing notes (Part A) ───────────
+#
+# Compile now runs the bulk-promote note gate inside its housekeeping pass, so
+# a project whose only stuck work is confident notes gets compiled instead of
+# sitting with compile_schedule='off' forever. These pin the gate behaviour in
+# the compile path: >=0.8 editor notes promote + fold in the SAME compile,
+# low-confidence / reader / policy-held notes stay notes, near-duplicate notes
+# are stamped superseded_by, and a crash rolls the promotion back.
+
+
+@pytest.mark.asyncio
+async def test_compile_promotes_confident_editor_note_and_folds_into_context(
+    db_session: AsyncSession, test_user: User, test_project: Project,
+):
+    from sessionfs.server.services.compiler import compile_project_context
+
+    note = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_note",
+        user_id=test_user.id, entry_type="decision",
+        content="Decision: the compiler now folds confident notes into the project context during housekeeping.",
+        confidence=0.9, claim_class="note",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(test_project.id, test_user.id, db_session)
+
+    promoted = (await db_session.execute(
+        select(KnowledgeEntry).where(KnowledgeEntry.id == note.id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
+    assert promoted.claim_class == "claim"
+    assert promoted.promoted_by == test_user.id
+    assert promoted.compiled_at is not None  # folded into the context in the same compile
+
+
+@pytest.mark.asyncio
+async def test_compile_leaves_low_confidence_note_as_note(
+    db_session: AsyncSession, test_user: User, test_project: Project,
+):
+    from sessionfs.server.services.compiler import compile_project_context
+
+    note = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_note",
+        user_id=test_user.id, entry_type="decision",
+        content="Decision: this note is below the promotion gate and must stay a note after compile.",
+        confidence=0.7, claim_class="note",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(test_project.id, test_user.id, db_session)
+
+    unchanged = (await db_session.execute(
+        select(KnowledgeEntry).where(KnowledgeEntry.id == note.id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
+    assert unchanged.claim_class == "note"
+    assert unchanged.compiled_at is None
+
+
+@pytest.mark.asyncio
+async def test_compile_leaves_reader_note_as_note(
+    db_session: AsyncSession, test_user: User, test_project: Project,
+):
+    from sessionfs.server.services.compiler import compile_project_context
+
+    reader = User(
+        id=str(uuid.uuid4()), email="reader@example.com", display_name="Reader",
+        tier="pro", created_at=datetime.now(timezone.utc), email_verified=True,
+    )
+    db_session.add(reader)
+    await db_session.commit()
+
+    note = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_note",
+        user_id=reader.id, entry_type="decision",
+        content="A captured-session reader contributed this note; compile must not promote it unseen.",
+        confidence=0.9, claim_class="note",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(test_project.id, test_user.id, db_session)
+
+    unchanged = (await db_session.execute(
+        select(KnowledgeEntry).where(KnowledgeEntry.id == note.id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
+    assert unchanged.claim_class == "note"
+    assert unchanged.compiled_at is None
+
+
+@pytest.mark.asyncio
+async def test_compile_marks_near_duplicate_note_superseded(
+    db_session: AsyncSession, test_user: User, test_project: Project,
+):
+    from sessionfs.server.services.compiler import compile_project_context
+
+    content = "Decision: the compiler folds confident notes into the project context during housekeeping."
+    claim = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_claim",
+        user_id=test_user.id, entry_type="decision",
+        content=content, confidence=0.9, claim_class="claim",
+    )
+    db_session.add(claim)
+    await db_session.commit()
+    await db_session.refresh(claim)
+
+    note = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_note",
+        user_id=test_user.id, entry_type="decision",
+        content=content, confidence=0.9, claim_class="note",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(test_project.id, test_user.id, db_session)
+
+    dup = (await db_session.execute(
+        select(KnowledgeEntry).where(KnowledgeEntry.id == note.id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
+    assert dup.claim_class == "note"
+    assert dup.superseded_by == claim.id
+
+
+@pytest.mark.asyncio
+async def test_compile_policy_held_note_stays_note(db_session: AsyncSession):
+    from sessionfs.server.services.compiler import compile_project_context
+    from tests.server.integration.approvals_helpers import make_policy, make_world
+
+    w = await make_world(db_session)
+    await make_policy(
+        db_session, w.org, name="Compliance", target_kind="kb_promote",
+        flt={"entity_ref_prefix_any": ["docs/compliance/"]},
+    )
+    held = KnowledgeEntry(
+        project_id=w.project.id, session_id="manual", user_id=w.owner.id,
+        entry_type="decision",
+        content="Decision: PHI fields in src/sessionfs/server/models.py are encrypted with the per-org key before they are written.",
+        confidence=0.9, claim_class="note",
+        entity_ref="docs/compliance/phi.md", freshness_class="current",
+    )
+    db_session.add(held)
+    await db_session.commit()
+    await db_session.refresh(held)
+
+    await compile_project_context(w.project.id, w.owner.id, db_session)
+
+    held = (await db_session.execute(
+        select(KnowledgeEntry).where(KnowledgeEntry.id == held.id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
+    assert held.claim_class == "note"
+    assert held.approval_pending is True
+    assert held.compiled_at is None
+
+
+@pytest.mark.asyncio
+async def test_compile_rollback_restores_note_promotion_on_crash(
+    db_engine, db_session: AsyncSession, test_user: User,
+    test_project: Project, monkeypatch,
+):
+    """A crash after the note-promotion housekeeping must roll the flip back.
+
+    The promotion joins the single atomic compile commit; if _simple_compile
+    raises afterwards, the note must still be a note (never promoted, never
+    compiled) in a fresh session.
+    """
+    from sessionfs.server.services import compiler
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    note = KnowledgeEntry(
+        project_id=test_project.id, session_id="ses_note",
+        user_id=test_user.id, entry_type="decision",
+        content="Decision: the compiler now folds confident notes into the project context during housekeeping.",
+        confidence=0.9, claim_class="note",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+    note_id = note.id
+    project_id = test_project.id
+    await db_session.close()
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated crash inside the compile pipeline")
+    monkeypatch.setattr(compiler, "_simple_compile", boom)
+
+    async with factory() as crash_session:
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            await compiler.compile_project_context(
+                project_id=project_id,
+                user_id=test_user.id,
+                db=crash_session,
+            )
+
+    async with factory() as verify_session:
+        refreshed = (await verify_session.execute(
+            select(KnowledgeEntry).where(KnowledgeEntry.id == note_id)
+        )).scalar_one()
+        assert refreshed.claim_class == "note", "note promotion escaped the rollback"
+        assert refreshed.promoted_by is None
+        assert refreshed.compiled_at is None
+
+
+@pytest.mark.asyncio
+async def test_compile_does_not_promote_note_decayed_below_gate(
+    db_session: AsyncSession, test_user: User, test_project: Project
+) -> None:
+    """Review round 2: decay runs as a bulk UPDATE earlier in housekeeping. The
+    note gate must see the post-decay confidence, so a 120-day-old 0.85 note
+    (decayed to about 0.68) stays a note."""
+    from sessionfs.server.services.compiler import compile_project_context
+
+    old = datetime.now(timezone.utc) - timedelta(days=120)
+    note = KnowledgeEntry(
+        project_id=test_project.id,
+        session_id="ses_decay",
+        user_id=test_user.id,
+        entry_type="decision",
+        content="Decision: an old confident note that decay should pull below the gate.",
+        confidence=0.85,
+        claim_class="note",
+        created_at=old,
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(test_project.id, test_user.id, db_session)
+
+    row = (
+        await db_session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.id == note.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert not (row.claim_class == "claim" and (row.confidence or 0) < 0.8)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_compile_promotes_notes_without_crediting_owner(
+    db_session: AsyncSession, test_user: User, test_project: Project
+) -> None:
+    """Review round 2: a scheduled compile acts for nobody, so a note it
+    promotes has no promoted_by (a manual compile credits the clicker)."""
+    from sessionfs.server.services.compiler import compile_project_context
+
+    note = KnowledgeEntry(
+        project_id=test_project.id,
+        session_id="ses_sched",
+        user_id=test_user.id,
+        entry_type="decision",
+        content="Decision: scheduled compiles fold confident editor notes in on their own.",
+        confidence=0.9,
+        claim_class="note",
+        freshness_class="current",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+
+    await compile_project_context(
+        test_project.id, test_user.id, db_session, trigger="scheduled"
+    )
+
+    row = (
+        await db_session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.id == note.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert row.claim_class == "claim"
+    assert row.promoted_by is None

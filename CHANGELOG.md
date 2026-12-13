@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.3] - 2026-12-13
+
+**Project context no longer goes stale quietly.** No migrations. 149 MCP tools (unchanged).
+
+### Fixed
+- Compile now folds in knowledge notes with confidence 0.8 or higher, using the same rules as bulk promote: notes from people who can only read the project are left alone, notes held by an approval policy wait for approval, and a note that repeats an active claim is marked superseded by it instead of being counted again on every compile. Before, only evidence was promoted, so notes added by agents could wait for weeks without reaching the context. Everything happens in the compile's single transaction.
+- The scheduled compile sweep counts notes that compile can fold in as work, but its "compile after N updates" threshold still counts only claims. Scheduled compiles record no person as the one who promoted a note.
+- Compile status and knowledge health report `eligible_notes` (counting only notes from people who can edit the project) and `days_since_compile`.
+
+### Changed
+- Project page: everyone who can read a project sees when its context needs a refresh ("Context not refreshed in 12 days · 40 updates waiting"). Editors get Compile now, and Turn on auto-refresh when the project's compile schedule is off. Before, only editors saw the banner.
+- `sfs project show` prints when the project last compiled and how many updates are waiting, with a hint to turn on the nightly schedule when it is off.
+
 ## [0.34.2] - 2026-12-12
 
 **Onboarding patch: a team can set up the trusted review loop from zero by following the docs.** No migrations. 149 MCP tools (unchanged).

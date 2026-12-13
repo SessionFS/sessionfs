@@ -7,6 +7,7 @@ import {
   useKnowledgeEntries,
   useCompileProject,
   useCompileStatus,
+  useUpdateProjectSettings,
 } from '../hooks/useProjects';
 import { useToast } from '../hooks/useToast';
 import { useMe } from '../hooks/useMe';
@@ -199,6 +200,7 @@ export default function ProjectDetail() {
   // Compile staleness signal (GitHub #93): last compile + pending claims and
   // the banner that offers a one-click compile when the context is stale.
   const { data: compileStatus } = useCompileStatus(project?.id);
+  const updateProjectSettings = useUpdateProjectSettings(project?.id);
 
   const { section, sub } = resolveView(searchParams.get('tab'), searchParams.get('sub'));
 
@@ -393,6 +395,18 @@ export default function ProjectDetail() {
     });
   }
 
+  function handleTurnOnAutoRefresh() {
+    updateProjectSettings.mutate(
+      // The settings endpoint requires auto_narrative on every write.
+      { auto_narrative: project?.auto_narrative ?? false, compile_schedule: 'nightly' },
+      {
+        onSuccess: () => addToast('success', 'Auto-refresh turned on (nightly).'),
+        onError: (err) =>
+          addToast('error', `Could not turn on auto-refresh: ${errorMessage(err)}`),
+      },
+    );
+  }
+
   const subTabs = SUB_TABS[section];
   // Server-provided: false for readers who can view but not change the
   // project (a captured session on its repo). Older servers omit it.
@@ -453,25 +467,51 @@ export default function ProjectDetail() {
       {section === 'context' && (
         <div className="mt-4">
           {/* Compile-needed banner (GitHub #93): the context is stale and a
-              compile would fold pending claims in. Advisory — the operator
-              sweep is what actually keeps projects fresh, but this is the
-              one-click path for the owner. */}
-          {canEdit && compileStatus?.compile_needed && (
-            <Alert
-              variant="warning"
-              className="mb-3 items-center py-2 flex-wrap"
-              action={
-                <Button size="sm" onClick={handleCompileFromContext} disabled={compile.isPending}>
-                  {compile.isPending ? 'Compiling…' : 'Compile now'}
-                </Button>
-              }
-            >
-              <span className="text-xs font-medium">
-                Compile needed — {compileStatus.pending_claims} pending{' '}
-                {compileStatus.pending_claims === 1 ? 'claim' : 'claims'} not yet in context
-              </span>
-            </Alert>
-          )}
+              compile would fold pending claims and eligible notes in. Shown to
+              anyone who can read the project; only editors get the action
+              buttons. Advisory — the operator sweep is what actually keeps
+              projects fresh, but this is the one-click path. */}
+          {compileStatus?.compile_needed &&
+            (() => {
+              const totalUpdates = compileStatus.pending_claims + compileStatus.eligible_notes;
+              const updateLabel = `${totalUpdates} ${totalUpdates === 1 ? 'update' : 'updates'} waiting`;
+              const staleLabel =
+                compileStatus.days_since_compile == null
+                  ? 'Context never compiled'
+                  : compileStatus.days_since_compile === 0
+                  ? 'Context refreshed today'
+                  : `Context not refreshed in ${compileStatus.days_since_compile} ${
+                      compileStatus.days_since_compile === 1 ? 'day' : 'days'
+                    }`;
+              const actions = canEdit ? (
+                <div className="flex items-center gap-2">
+                  {compileStatus.compile_schedule === 'off' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleTurnOnAutoRefresh}
+                      disabled={updateProjectSettings.isPending}
+                    >
+                      {updateProjectSettings.isPending ? 'Turning on…' : 'Turn on auto-refresh'}
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={handleCompileFromContext} disabled={compile.isPending}>
+                    {compile.isPending ? 'Compiling…' : 'Compile now'}
+                  </Button>
+                </div>
+              ) : undefined;
+              return (
+                <Alert
+                  variant="warning"
+                  className="mb-3 items-center py-2 flex-wrap"
+                  action={actions}
+                >
+                  <span className="text-xs font-medium">
+                    {staleLabel} · {updateLabel}
+                  </span>
+                </Alert>
+              );
+            })()}
 
           {/* Context hero header card */}
           {!editing && (
