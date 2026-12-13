@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.2] - 2026-12-12
+
+**Onboarding patch: a team can set up the trusted review loop from zero by following the docs.** No migrations. 149 MCP tools (unchanged).
+
+### Fixed
+- GitHub App manifest: an app registered from `github-app-manifest.json` now requests Checks (write), so it can post the "SessionFS review loop" merge check, and organization Members (read), which repository verification needs. Its callback and setup URLs now match the operator guide, and "redirect on update" is off. The app still takes no Contents permission and no Release event; releases arrive through the per-organization delivery webhooks. The GitHub App and merge-check docs list the same permissions.
+- Review loop docs: the reviewer and implementer key examples now include `loops:read` and `loops:write`. The worker routes (start and finish a run, record a review round) require `loops:write`, so a key minted from the old example was refused on its first round. The `worker-review-loop` skill (catalog plugin 2.2.0) now lists the scopes for both keys.
+- Review Loop setup page: setup is complete once a repository is linked and a trusted reviewer is registered. The review runner is an optional step, described as drafting reviews that a person accepts; only a trusted reviewer can mark work ready. The out-of-date "the runner command arrives with the next release" line is gone.
+- Start loop dialog: no longer says the review runner picks up loop work. Your agents pick it up; the runner drafts a review of the pull request.
+
 ## [0.34.1] - 2026-12-12
 
 **Stability patch: review runner edge cases, a defensive DLP change in the review packet, and deterministic tests.** No migrations. 149 MCP tools (unchanged).

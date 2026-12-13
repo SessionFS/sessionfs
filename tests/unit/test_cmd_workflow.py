@@ -301,7 +301,7 @@ def test_worker_review_loop_skill_validates_with_workflow_section():
     assert "## 9. Follow a workflow template" in text
     for name in ("start_workflow", "get_workflow_plan", "step_id"):
         assert name in text
-    assert json.loads((root / "plugin.json").read_text())["version"] == "2.1.0"
+    assert json.loads((root / "plugin.json").read_text())["version"] == "2.2.0"
     for source in (skill, root):
         result = publishing.validate_source(source, visibility="personal")
         assert result.ok, result.problems

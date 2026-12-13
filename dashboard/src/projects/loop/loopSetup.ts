@@ -5,9 +5,13 @@ import { useMyRunners, useTrustedReviewerNames, useTrustedReviewers } from '../.
 import { timeAgo } from './format';
 
 /**
- * The Review Loop setup signals: a connected repository, a trusted reviewer
- * and a runner that has checked in. Every step is read from the real API; a
- * signal we can't read counts as not done and says why in a plain sentence.
+ * The Review Loop setup signals: a connected repository and a trusted
+ * reviewer are required; a review runner that has checked in is optional.
+ * The runner (`sfs runner`) only writes draft reviews a person accepts; a
+ * loop's trusted verdicts come from a registered trusted reviewer credential,
+ * so a team whose reviewer agent runs under a trusted key never needs one.
+ * Every step is read from the real API; a signal we can't read counts as not
+ * done and says why in a plain sentence.
  */
 
 export type SetupKey = 'repo' | 'reviewer' | 'runner';
@@ -18,10 +22,13 @@ export interface SetupStep {
   doneText?: string;
   /** Why we can't tell, when the signal is unavailable. */
   unknown?: string;
+  /** Not needed to start a loop. */
+  optional?: boolean;
 }
 export interface SetupState {
   loading: boolean;
   steps: SetupStep[];
+  /** Every required step is done (optional steps don't count). */
   complete: boolean;
   /** Personas on the trusted list for this project (empty when unknown). */
   trustedPersonas: string[];
@@ -99,7 +106,7 @@ export function resolveTrusted(project: ProjectContext, names: Q<TrustedReviewer
   return { personas: null, loading: admin.isLoading };
 }
 
-/** Derive the three setup steps from what the APIs returned. Pure. */
+/** Derive the setup steps (two required, one optional) from what the APIs returned. Pure. */
 export function deriveSetup(args: {
   project: ProjectContext;
   /** GET /projects/{id}/trusted-reviewer-names; absent = only the admin route. */
@@ -123,15 +130,18 @@ export function deriveSetup(args: {
   let runner: ReviewRunner | null = null;
   let runnerStep: SetupStep;
   if (runners.error) {
-    runnerStep = { key: 'runner', done: false, unknown: "Your runners couldn't be checked just now." };
+    runnerStep = { key: 'runner', done: false, optional: true, unknown: "Your runners couldn't be checked just now." };
   } else {
     runner = runners.data ? checkedInRunner(project.id, runners.data.runners) : null;
-    runnerStep = runner ? { key: 'runner', done: true, doneText: runnerText(runner, now) } : { key: 'runner', done: false };
+    runnerStep = runner
+      ? { key: 'runner', done: true, optional: true, doneText: runnerText(runner, now) }
+      : { key: 'runner', done: false, optional: true };
   }
 
   const steps = [repoStep, reviewerStep, runnerStep];
   const loading = view.loading || runners.isLoading;
-  return { loading, steps, complete: steps.every((s) => s.done), trustedPersonas, trustedKnown, runner };
+  const complete = steps.every((s) => s.optional || s.done);
+  return { loading, steps, complete, trustedPersonas, trustedKnown, runner };
 }
 
 /** Reads the setup signals. `waiting` polls for a runner check-in. */

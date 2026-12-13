@@ -52,18 +52,16 @@ never flipped green after the fact.
    |------------|--------|---------|
    | Checks | Read & Write | Create and update check runs |
    | Pull requests | Read | Find the PR and read its head commit |
-   | Contents | Read | Verify repository access |
    | Metadata | Read | Identify repositories and branches |
 
-   And subscribe to these webhook events:
-
-   | Event | Purpose |
-   |-------|---------|
-   | Pull request | Re-check on opened / synchronize and record PR metadata |
-   | Release | Record published releases |
+   And subscribe to the **Pull request** webhook event (re-check on opened /
+   synchronize and record PR metadata).
 
    The webhook also powers PR comments (Pull requests: Read & Write for that);
-   the merge check itself only needs Pull requests: Read.
+   the merge check itself only needs Pull requests: Read. The app needs no
+   Contents permission and no Release event: GitHub only offers the Release
+   event to apps that can read repository contents, so releases come in through
+   the per-org [delivery webhooks](delivery-webhooks.md) instead.
 
 2. **Accept the updated permissions.** The Checks permission is newer than the
    original comment-only install. GitHub shows the request to the organization

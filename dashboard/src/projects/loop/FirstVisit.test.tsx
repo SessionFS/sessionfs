@@ -143,7 +143,19 @@ describe('deriveSetup', () => {
     expect(personal.steps[1].unknown).toMatch(/personal project/);
   });
 
-  it('needs an active runner of mine on this project that has checked in', () => {
+  it('is complete with a repository and a trusted reviewer; the runner is optional', () => {
+    const s = deriveSetup({ project: project(), trusted: { ...idleQ, data: [trustedRow()] }, runners: { ...idleQ, data: { runners: [] } }, now: NOW });
+    expect(s.steps.map((x) => [x.key, !!x.optional])).toEqual([['repo', false], ['reviewer', false], ['runner', true]]);
+    expect(s.steps[2].done).toBe(false);
+    expect(s.complete).toBe(true);
+    const noReviewer = deriveSetup({ project: project(), trusted: { ...idleQ, data: [] }, runners: { ...idleQ, data: { runners: [runner()] } }, now: NOW });
+    expect(noReviewer.steps[2].done).toBe(true);
+    expect(noReviewer.complete).toBe(false);
+    const runnersDown = deriveSetup({ project: project(), trusted: { ...idleQ, data: [trustedRow()] }, runners: { ...idleQ, error: new Error('x') }, now: NOW });
+    expect(runnersDown.complete).toBe(true);
+  });
+
+  it('marks the runner done only for an active runner of mine on this project that has checked in', () => {
     const r = (rs: ReviewRunner[]) => deriveSetup({ project: project(), trusted: { ...idleQ, data: [] }, runners: { ...idleQ, data: { runners: rs } }, now: NOW });
     expect(r([runner({ last_seen_at: null })]).steps[2].done).toBe(false);
     expect(r([runner({ project_ids: ['proj_other'] })]).steps[2].done).toBe(false);
@@ -162,7 +174,7 @@ describe('first visit', () => {
     const page = screen.getByTestId('loop-first-visit');
     expect(within(page).getByRole('heading', { name: 'Let agents finish a change. You only merge it.' })).toBeInTheDocument();
     expect(within(page).getAllByRole("img", { name: /An agent writes the change. A different agent reviews it./ }).length).toBe(2);
-    expect(screen.getByText('1 of 3 done.')).toBeInTheDocument();
+    expect(screen.getByText('1 of 2 done.')).toBeInTheDocument();
     expect(screen.getByText('acme/widgets connected')).toBeInTheDocument();
     const start = screen.getByRole('button', { name: 'Start your first loop' });
     expect(start).toBeUnavailable();
@@ -179,16 +191,20 @@ describe('first visit', () => {
     expect(screen.getByRole('link', { name: /Choose a reviewer/ })).toHaveAttribute('href', expect.stringContaining('sessionfs.dev/review-loop/'));
   });
 
-  it('shows the runner command, waits for the check-in by polling, and never offers a fake check-in', async () => {
-    setup({ trusted: [trustedRow()] });
+  it('offers the runner as an optional draft-review step, waits for the check-in by polling, and never offers a fake check-in', async () => {
+    setup({ trusted: [] });
     renderTab();
+    const step = screen.getByText('Review pull requests on your machine').closest('li')!;
+    expect(step).toHaveTextContent('Optional');
+    expect(step).toHaveTextContent(/drafts a person accepts/);
     expect(setupHooks.useMyRunners).toHaveBeenLastCalledWith(false);
     await userEvent.click(screen.getByRole('button', { name: 'Show me the command' }));
     expect(screen.getByRole('group', { name: 'Runner command' })).toHaveTextContent('sfs runner start --project proj_1');
     expect(screen.getByRole('button', { name: 'Copy the runner command' })).toBeInTheDocument();
     expect(screen.getByText(/Waiting for your runner to check in…/)).toBeInTheDocument();
-    expect(screen.getByText('2 of 3 done. Waiting for your runner.')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Running a reviewer by hand/ })).toHaveAttribute('href', expect.stringContaining('review-loop'));
+    expect(screen.getByText('1 of 2 done. Waiting for your runner.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Review runner/ })).toHaveAttribute('href', expect.stringContaining('review-runner'));
+    expect(screen.queryByText(/arrives with the next release/)).not.toBeInTheDocument();
     expect(screen.queryByText(/simulate/i)).not.toBeInTheDocument();
     expect(setupHooks.useMyRunners).toHaveBeenLastCalledWith(5_000);
   });
@@ -196,14 +212,14 @@ describe('first visit', () => {
   it('reads the trusted names every member can see, and falls back to the org list', () => {
     setup({ trusted: [trustedRow()] });
     setupHooks.useTrustedReviewerNames.mockReturnValue({ data: undefined, error: new Error('down'), isLoading: false });
-    renderTab();
+    renderTab(project({ repos: [] }));
     expect(setupHooks.useTrustedReviewers).toHaveBeenLastCalledWith('org_1');
     expect(screen.getByText('codex-reviewer is trusted')).toBeInTheDocument();
   });
 
   it('does not ask the org route while the names route works', () => {
     setup({ trusted: [trustedRow({ reviewer_persona: 'security-reviewer' })] });
-    renderTab();
+    renderTab(project({ repos: [] }));
     expect(setupHooks.useTrustedReviewers).toHaveBeenLastCalledWith(null);
     expect(screen.getByText('security-reviewer is trusted')).toBeInTheDocument();
   });
@@ -214,10 +230,10 @@ describe('first visit', () => {
     expect(screen.getByText(/Only an org owner or admin can see the trusted list/)).toBeInTheDocument();
   });
 
-  it('stays up once the last step lands, reading All set with the start button enabled', async () => {
-    setup({ trusted: [trustedRow()] });
+  it('stays up once the last required step lands, reading All set with the start button enabled', async () => {
+    setup({ trusted: [], runners: [runner()] });
     const view = renderTab();
-    setupHooks.useMyRunners.mockReturnValue(ok({ runners: [runner()] }));
+    setupHooks.useTrustedReviewerNames.mockReturnValue(ok([{ persona: 'codex-reviewer', scope: 'org' }]));
     view.rerender(
       <MemoryRouter>
         <main>
@@ -233,8 +249,8 @@ describe('first visit', () => {
     expect(screen.getByRole('dialog', { name: 'Start a Review Loop' })).toBeInTheDocument();
   });
 
-  it('is skipped when setup is already done', () => {
-    setup({ trusted: [trustedRow()], runners: [runner()] });
+  it('is skipped when setup is already done, without waiting for a runner', () => {
+    setup({ trusted: [trustedRow()] });
     renderTab();
     expect(screen.queryByTestId('loop-first-visit')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Work' })).toHaveAttribute('aria-selected', 'true');

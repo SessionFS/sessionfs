@@ -45,6 +45,7 @@ export const ticketHref = (projectId: string, ticketId: string) =>
 export const DOCS_URL = 'https://sessionfs.dev/review-loop/';
 /** The docs section on registering a reviewer and running one by hand. */
 export const DOCS_REVIEWER_URL = `${DOCS_URL}#5-register-the-reviewer-and-create-the-queue`;
+export const DOCS_RUNNER_URL = 'https://sessionfs.dev/review-runner/';
 
 /** "40 minutes ago", "2 hours ago", "yesterday"; '' for an unreadable time. */
 export function timeAgo(iso: string | null | undefined, now: number = Date.now()): string {

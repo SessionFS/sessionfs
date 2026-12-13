@@ -27,13 +27,13 @@ Open a project and choose **Review Loop**. The page is written so that anyone on
 
 ### First visit and setup
 
-Before your first loop the page explains what a Review Loop is (an agent writes the change, a different agent you trust reviews it, and you only merge), how it works, and why it can't run up a bill (every loop has a budget and stops to ask you when it runs out) or approve itself (the reviewer can never be the agent that wrote the code). Then it walks you through three steps:
+Before your first loop the page explains what a Review Loop is (an agent writes the change, a different agent you trust reviews it, and you only merge), how it works, and why it can't run up a bill (every loop has a budget and stops to ask you when it runs out) or approve itself (the reviewer can never be the agent that wrote the code). Then it walks you through two steps and one optional one:
 
 1. **Connect the repository**, so the loop can see pull requests and mark them ready on GitHub.
 2. **Choose who reviews**: an agent on your [trusted reviewer](#5-register-the-reviewer-and-create-the-queue) list. Every project member can see which reviewers are trusted (names only, `GET /api/v1/projects/{id}/trusted-reviewer-names`).
-3. **Choose where agents run**: on your own machine or your CI, never on SessionFS servers. The page shows the runner command to copy there. To have pull requests reviewed on your own machine with your own model key, set up the [review runner](/review-runner/) (`sfs runner`, v0.34.0); to run loop workers and a loop reviewer yourself, follow the steps below.
+3. **Optional: review pull requests on your machine.** The page shows the [review runner](/review-runner/) command (`sfs runner`, v0.34.0) to copy to your own machine or CI; it reviews with your own model key, never on SessionFS servers. Its reviews are drafts a person accepts; only a trusted reviewer's verdict can mark work ready. A team whose reviewer agent runs under a trusted key (the steps below) doesn't need it.
 
-When all three are done the page says so and you can start a loop on any ticket.
+When the first two are done the page says so and you can start a loop on any ticket.
 
 ### Start a loop
 
@@ -139,6 +139,7 @@ sfs admin service-keys create --org <org_id> --name reviewer \
   --scope tickets:read --scope tickets:write \
   --scope work_queues:read --scope work_queues:write \
   --scope agent_runs:write --scope knowledge:read \
+  --scope loops:read --scope loops:write \
   --project <project_id> --output-key
 
 sfs persona create reviewer --role "Reviews branches read-only" \
@@ -160,6 +161,8 @@ Then create a work queue with the `create_work_queue` MCP tool:
 ```
 
 Run the reviewer under that key only, for example as its own auth profile (`sfs auth login --profile reviewer --key <key>`, then `SESSIONFS_PROFILE=reviewer` in the reviewer's shell), never under a worker's identity.
+
+`loops:write` is what lets the reviewer record review rounds in the [one-call flow](#the-one-call-flow-v0293) (`record_review_round` also needs `tickets:write`, `agent_runs:write` and `work_queues:write`), and `loops:read` lets it read loop status and the checklist. A key without them gets `403 insufficient_scope`.
 
 `knowledge:read` lets the reviewer read the project context and wiki pages (v0.29.1) in addition to the ticket and queue — useful when the brief points at a spec page or a compiled context section to judge against. Keep it read-only: this key has no `knowledge:write`, so the reviewer cannot alter the knowledge base or wiki it is judging.
 
@@ -218,6 +221,15 @@ The `worker-review-loop` skill (version 2.0 in the [launch catalog](/skills-mark
 | Record a review round | `record_review_round` | `sfs loop review` |
 | Is it safe to merge? | `check_merge_readiness` | `sfs loop ready` |
 | Where does it stand? | `get_loop_status` | `sfs loop status` |
+
+Each role runs under its own credential. A person's own key works for any role. If a role runs under an org service key, it needs these scopes on the project (`--project <project_id>`):
+
+| Role | Scopes |
+| --- | --- |
+| Implementer (`start_worker_run`, `finish_worker_run`, reading the ticket, `add_knowledge`) | `loops:read`, `loops:write`, `tickets:read`, `tickets:write`, `agent_runs:write`, `knowledge:read`, `knowledge:write` |
+| Reviewer (`record_review_round`, `check_merge_readiness`, `get_loop_status`) | `loops:read`, `loops:write`, `tickets:read`, `tickets:write`, `agent_runs:write`, `work_queues:read`, `work_queues:write`, `knowledge:read` |
+
+A service key counts as the person who minted it, so the reviewer's key must be minted by someone other than whoever runs or minted the implementer's credential; otherwise the verdict never counts as independent. Register the reviewer key as a trusted reviewer as in [step 5](#5-register-the-reviewer-and-create-the-queue).
 
 1. **Design review first.** One reviewer reads the spec, not code, and answers four questions in writing: what happens to access when a step is slow, where money or quota is spent and whether every path counts it, what runs twice or in parallel, and which user or model values end up as identities, permissions or stored data. Record it as round 0 with `record_review_round` and `stage: "design"` against the loop's parent issue, and fix the spec before any worker starts.
 2. **Start the loop** with `start_review_loop`. The result carries a rendered brief for each child ticket (the description, the acceptance criteria and a **Known traps** section from the project's checklist), the reviewer queue, whether the reviewer is trusted, and the environment each role needs. Run each role under its own profile.
