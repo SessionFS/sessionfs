@@ -283,7 +283,7 @@ function StartLoopForm({ open, onClose, projectId, project, loops, initialTicket
             <p className="mb-2 text-base font-semibold text-text-primary">What happens next</p>
             <ol className="m-0 list-decimal pl-5 text-base leading-[1.7] text-text-secondary">
               <li>
-                {runner ? `Your runner on ${runner.name} picks it up, usually within a minute.` : 'Your runner picks it up, usually within a minute.'}
+                {runner ? `Your agents pick it up when they next run. Your runner on ${runner.name} drafts a review of the pull request.` : 'Your agents pick it up when they next run.'}
               </li>
               <li>{writerValue || 'An agent'} writes the change on a new branch and opens a pull request.</li>
               <li>

@@ -4,14 +4,14 @@ import { Link } from 'react-router-dom';
 import { Button, Icon } from '../../components/ui';
 import type { ProjectContext } from '../../api/client';
 import { useToast } from '../../hooks/useToast';
-import { DOCS_REVIEWER_URL } from './format';
+import { DOCS_REVIEWER_URL, DOCS_RUNNER_URL } from './format';
 import { runnerCommand, type SetupKey, type SetupState } from './loopSetup';
 import { HowItWorksDiagram, Promises } from './HowItWorks';
 
 /**
  * Review Loop → first visit. Shown until the project has a connected
- * repository, a trusted reviewer and a runner that has checked in
- * (loopSetup.ts reads those).
+ * repository and a trusted reviewer (loopSetup.ts reads those). The review
+ * runner is an optional extra step: it only drafts reviews a person accepts.
  */
 
 const COPY: Record<SetupKey, { title: string; text: string; action: string }> = {
@@ -26,8 +26,8 @@ const COPY: Record<SetupKey, { title: string; text: string; action: string }> = 
     action: 'Choose a reviewer',
   },
   runner: {
-    title: 'Choose where agents run',
-    text: 'On your own machine or your CI. Run one command there and it picks up loops on its own.',
+    title: 'Review pull requests on your machine',
+    text: 'The review runner reviews pull requests on your machine or CI with your own model key. Its reviews are drafts a person accepts; only a trusted reviewer can mark work ready.',
     action: 'Show me the command',
   },
 };
@@ -82,11 +82,13 @@ export function FirstVisit({ project, setup, waiting, onWait, canEdit, onStart }
   const introId = useId();
   const howId = useId();
   const setupId = useId();
-  const left = setup.steps.filter((s) => !s.done);
-  const doneCount = setup.steps.length - left.length;
+  const required = setup.steps.filter((s) => !s.optional);
+  const left = required.filter((s) => !s.done);
+  const doneCount = required.length - left.length;
+  const runnerWaiting = waiting && setup.steps.some((s) => s.key === 'runner' && !s.done);
   const progress = left.length === 0
-    ? 'All set. You can start a loop on any ticket.'
-    : `${doneCount} of ${setup.steps.length} done.${waiting && !setup.steps[2].done ? ' Waiting for your runner.' : ''}`;
+    ? `All set. You can start a loop on any ticket.${runnerWaiting ? ' Waiting for your runner.' : ''}`
+    : `${doneCount} of ${required.length} done.${runnerWaiting ? ' Waiting for your runner.' : ''}`;
   const why = left.length ? `First: ${COPY[left[0].key].title.toLowerCase()}.` : !canEdit ? 'Only people who can edit this project can start a loop.' : '';
   const settingsHref = `/projects/${encodeURIComponent(project.id)}?tab=settings`;
 
@@ -128,7 +130,7 @@ export function FirstVisit({ project, setup, waiting, onWait, canEdit, onStart }
                 <span
                   aria-hidden="true"
                   className={`inline-flex size-7 flex-none items-center justify-center rounded-full text-sm font-semibold ${
-                    s.done ? 'bg-success/12 text-success' : 'bg-brand/10 text-brand'
+                    s.done ? 'bg-success/12 text-success' : s.optional ? 'bg-surface-active text-text-tertiary' : 'bg-brand/10 text-brand'
                   }`}
                 >
                   {s.done ? <Icon icon={Check} size={14} /> : i + 1}
@@ -136,7 +138,8 @@ export function FirstVisit({ project, setup, waiting, onWait, canEdit, onStart }
                 <div className="min-w-0 flex-[999_1_420px]">
                   <p className="text-md font-semibold text-text-primary">
                     {c.title}
-                    <span className="sr-only">{s.done ? ' (done)' : ' (not done yet)'}</span>
+                    {s.optional && <span className="ml-2 text-sm font-medium text-text-tertiary">Optional</span>}
+                    <span className="sr-only">{s.done ? ' (done)' : s.optional ? ' (not set up)' : ' (not done yet)'}</span>
                   </p>
                   <p className="mt-0.5 text-base leading-normal text-text-secondary">{c.text}</p>
                   {s.unknown && <p className="mt-1 text-sm text-text-tertiary">{s.unknown}</p>}
@@ -165,11 +168,11 @@ export function FirstVisit({ project, setup, waiting, onWait, canEdit, onStart }
                       Run it on your machine or add it to CI. Waiting for your runner to check in…
                     </p>
                     <p className="text-sm text-text-tertiary">
-                      The runner command arrives with the next release. Until then,{' '}
-                      <a className="text-brand underline underline-offset-2" href={DOCS_REVIEWER_URL} target="_blank" rel="noopener noreferrer">
-                        Running a reviewer by hand<span className="sr-only"> (opens in a new tab)</span>
+                      Sign in first with <code className="font-mono">sfs auth login</code>. See{' '}
+                      <a className="text-brand underline underline-offset-2" href={DOCS_RUNNER_URL} target="_blank" rel="noopener noreferrer">
+                        Review runner<span className="sr-only"> (opens in a new tab)</span>
                       </a>{' '}
-                      shows how.
+                      for model keys and CI.
                     </p>
                   </div>
                 )}

@@ -17,6 +17,27 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.2 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.2</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 12, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Onboarding patch for the review loop</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> a GitHub App registered from <span class="font-mono text-accent text-sm">github-app-manifest.json</span> now requests Checks (write), so it can post the &ldquo;SessionFS review loop&rdquo; merge check, and organization Members (read), which repository verification needs. Its callback and setup URLs match the operator guide, and &ldquo;redirect on update&rdquo; is off. The app still takes no Contents permission and no Release event; releases arrive through the per-organization delivery webhooks. The GitHub App and merge-check docs list the same permissions.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the review loop key examples now include <span class="font-mono text-accent text-sm">loops:read</span> and <span class="font-mono text-accent text-sm">loops:write</span>. Starting and finishing a worker run and recording a review round require <span class="font-mono text-accent text-sm">loops:write</span>, so a key minted from the old example was refused on its first round. The <span class="font-mono text-accent text-sm">worker-review-loop</span> skill (catalog plugin 2.2.0) lists the scopes for both keys.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the Review Loop setup page is complete once a repository is linked and a trusted reviewer is registered. The review runner is an optional step that drafts reviews a person accepts; only a trusted reviewer can mark work ready. The out-of-date note that the runner command would arrive in a later release is gone.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the Start loop dialog no longer says the review runner picks up loop work. Your agents pick it up; the runner drafts a review of the pull request.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13768 backend tests + 2581 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.1 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +45,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.1</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 12, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Stability patch for the review runner</h2>
         <ul class="space-y-2 text-base text-muted">

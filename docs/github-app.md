@@ -102,8 +102,18 @@ The GitHub App requests minimal permissions:
 | Permission | Access | Purpose |
 |------------|--------|---------|
 | Pull requests | Read & Write | Post and update comments |
+| Checks | Read & Write | Post the "SessionFS review loop" merge check (see [integrations/github-merge-check.md](integrations/github-merge-check.md)) |
 | Metadata | Read | Identify repositories and branches |
 | Members (organization) | Read | Check, when you link an organization installation, that you are an active owner of that organization |
+
+Webhook events: **Pull request** (installation events are always sent to
+GitHub Apps). The app does not subscribe to the Release event: GitHub only
+offers it to apps that can read repository contents. Releases come in through
+the per-org delivery webhooks instead (see
+[integrations/delivery-webhooks.md](integrations/delivery-webhooks.md)).
+
+Without **Checks**, SessionFS posts the merge-check summary as a PR comment
+instead of a check run (it cannot block a merge then).
 
 **Members: Read is required** for organization owners to get repository
 verification. When it was added, every existing installation had to approve
@@ -112,8 +122,8 @@ under **Settings > GitHub Apps**). Until an installation approves it, the
 membership check fails and SessionFS treats everyone who links it as a plain
 member: PR comments work, repository verification does not.
 
-The app does **not** request access to your code, issues, or any other repository
-content.
+The app does **not** request access to your code (no Contents permission),
+issues, or any other repository content.
 
 ## Privacy
 
@@ -136,6 +146,8 @@ App like this (GitHub > Settings > Developer settings > GitHub Apps > your app):
 | Setup URL | `https://<api-host>/api/v1/settings/github/oauth/install-return` |
 | Redirect on update | **Off**. Changing an installation's repositories on GitHub should not send the browser to the install-return endpoint, which only accepts returns from an install started in SessionFS. |
 | Organization permissions > Members | Read-only (required, see above) |
+| Repository permissions | Pull requests: Read & write, Checks: Read & write, Metadata: Read-only |
+| Subscribe to events | Pull request |
 | Client secret | Generate one and store it in your secret manager; inject it as `SFS_GITHUB_APP_CLIENT_SECRET`. |
 
 Why two endpoints, and why the order matters: `install-return` only learns

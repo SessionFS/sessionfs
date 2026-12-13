@@ -52,8 +52,21 @@ service key used by nothing else and minted by a different person than the
 implementer's key:
 
 ```sh
+sfs admin service-keys create --org <org_id> --name reviewer --project <project_id> \
+  --scope loops:read --scope loops:write \
+  --scope tickets:read --scope tickets:write \
+  --scope agent_runs:write --scope work_queues:read --scope work_queues:write \
+  --scope knowledge:read --output-key
 sfs admin trusted-reviewers add --org <org_id> --service-key-id <key_id> --persona <reviewer-persona>
 ```
+
+`record_review_round` needs `loops:write`, `tickets:write`, `agent_runs:write`
+and `work_queues:write`; without them the reviewer gets `403
+insufficient_scope`. If the implementer also runs under a service key, give it
+`loops:read`, `loops:write`, `tickets:read`, `tickets:write`,
+`agent_runs:write`, `knowledge:read` and `knowledge:write`
+(`start_worker_run` and `finish_worker_run` need `loops:write` and
+`agent_runs:write`; starting also needs `tickets:write`).
 
 A key counts as the person who minted it: two keys minted by the same person
 are one identity, and that person cannot review their own work.

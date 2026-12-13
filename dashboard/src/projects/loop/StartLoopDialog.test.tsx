@@ -161,7 +161,7 @@ describe('Start a loop dialog', () => {
   it('names the runner, writer and reviewer in What happens next', () => {
     setup();
     renderDialog();
-    expect(screen.getByText('Your runner on ola-macbook picks it up, usually within a minute.')).toBeInTheDocument();
+    expect(screen.getByText('Your agents pick it up when they next run. Your runner on ola-macbook drafts a review of the pull request.')).toBeInTheDocument();
     expect(screen.getByText('deepseek-v4 writes the change on a new branch and opens a pull request.')).toBeInTheDocument();
     expect(screen.getByText('codex-reviewer checks it. Problems go back to deepseek-v4 to fix.')).toBeInTheDocument();
   });
