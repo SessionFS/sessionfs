@@ -96,13 +96,15 @@ export EDITOR="code --wait"
 
 ### `sfs project show`
 
-Display the current project context with metadata.
+Display the current project context with metadata: the compile schedule, when the project last compiled and how many updates (claims and confident notes) are waiting. When the schedule is `off` and updates are waiting, it also suggests `sfs project compile-schedule nightly`.
 
 ```bash
 sfs project show
 # Project: my-project
 # Remote:  myorg/my-project
 # Updated: 2026-03-26
+# Compile: nightly
+# Last compile: 12 days ago · 40 updates waiting
 #
 # # Architecture
 # ...
@@ -145,6 +147,8 @@ sfs project compile-schedule off --no-after-claims
 ```
 
 New projects start at `nightly` when their plan includes project context; existing projects start at `off`. The project Overview shows when the context was last compiled and how many claims are waiting, with a one-click compile when it is out of date. On a self-hosted server the schedule only takes effect once the operator runs the [compile sweep](/self-hosted/#scheduled-sweeps).
+
+A compile folds gate-passing notes (confidence ≥ 0.8 and at least 50 characters) into the context as claims — the same gate as bulk promote — so a project whose only waiting work is confident notes still refreshes, even with the schedule left at `off`. The Overview banner ("Context not refreshed in N days · M updates waiting") shows to anyone who can read the project, not only editors; when the schedule is `off` an editor gets a **Turn on auto-refresh** button alongside **Compile now**.
 
 ### `sfs project health`
 

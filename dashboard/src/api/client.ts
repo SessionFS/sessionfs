@@ -1543,6 +1543,8 @@ export interface CompileHistoryItem {
 export interface CompileStatusResponse {
   last_compile_at: string | null;
   pending_claims: number;
+  eligible_notes: number;
+  days_since_compile: number | null;
   compile_needed: boolean;
   compile_schedule: string;
   compile_after_claims: number | null;
@@ -1556,6 +1558,8 @@ export interface ProjectHealthResponse {
   total_entries: number;
   pending_entries: number;
   uncompiled_notes?: number;
+  eligible_notes?: number;
+  days_since_compile?: number | null;
   auto_promotable_evidence?: number;
   compiled_entries: number;
   dismissed_entries: number;

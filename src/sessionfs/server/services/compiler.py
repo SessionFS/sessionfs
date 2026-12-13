@@ -337,13 +337,16 @@ async def _run_compile_housekeeping(
     project: Project,
     project_id: str,
     force_rebuild: bool,
+    user_id: str,
+    trigger: str = "manual",
 ) -> _CompileInputs:
     """Housekeeping writes + pending-claim read for one compile pass.
 
     Freshness refresh, auto-supersession, decay, retention, auto-promotion
-    and (force_rebuild) the compiled_at reset, then the pending-claim query.
-    Writes are NOT committed here — the caller either discards them (a
-    planning pass) or commits them with the projection (the final pass).
+    (evidence AND gate-passing notes) and (force_rebuild) the compiled_at
+    reset, then the pending-claim query. Writes are NOT committed here — the
+    caller either discards them (a planning pass) or commits them with the
+    projection (the final pass).
     """
     # Phase 1 + Phase 2 housekeeping passes: freshness refresh,
     # auto-supersession, decay, retention, and auto-promotion of
@@ -485,6 +488,24 @@ async def _run_compile_housekeeping(
         .where(*auto_promote_where)
         .values(claim_class="claim", approval_pending=False)
         .execution_options(synchronize_session=False)
+    )
+
+    # 2a-bis. Fold gate-passing notes into claims (kb-stale-visible): compile
+    # now promotes eligible notes exactly as bulk_promote does, so a project
+    # whose only stuck work is confident notes gets compiled and refreshed.
+    # Writes join this same transaction (the helper does not commit); a
+    # near-duplicate note is stamped superseded_by so it leaves the promotable
+    # pool instead of keeping the project perpetually due.
+    from sessionfs.server.services.bulk_promote import promote_notes_in_txn
+
+    await promote_notes_in_txn(
+        db,
+        project,
+        # A scheduled compile acts for nobody: don't credit the project owner
+        # (whom the sweep runs as) with promotions or approval requests.
+        user_id=None if trigger == "scheduled" else user_id,
+        dry_run=False,
+        mark_duplicates_superseded=True,
     )
 
     # tk_bc3c02a63e994717 — when force_rebuild=True, NULL compiled_at on
@@ -696,7 +717,7 @@ async def compile_project_context(
         savepoint = await db.begin_nested()
         try:
             inputs = await _run_compile_housekeeping(
-                db, project, project_id, force_rebuild
+                db, project, project_id, force_rebuild, user_id, trigger
             )
         except BaseException:
             await savepoint.rollback()

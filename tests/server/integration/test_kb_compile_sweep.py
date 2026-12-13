@@ -700,3 +700,189 @@ async def test_ineligible_projects_rotate_behind_eligible_ones(
     assert second["compiled"] == 1
     pro_row = await _refetch_project(sweep_session, "proj_zzz")
     assert pro_row.last_scheduled_compile_at is not None
+
+
+# ---------------------------------------------------------------------------
+# kb-stale-visible — a project whose only pending work is gate-passing notes
+# ---------------------------------------------------------------------------
+
+
+async def _add_note(
+    db_session: AsyncSession,
+    project: Project,
+    user: User,
+    *,
+    content: str | None = None,
+    confidence: float = 0.9,
+) -> KnowledgeEntry:
+    """An eligible note: claim_class='note', confidence >= 0.8, content >= 50
+    chars, current freshness, not dismissed/superseded/approval-held."""
+    note = KnowledgeEntry(
+        project_id=project.id,
+        session_id=f"ses_{uuid.uuid4().hex[:8]}",
+        user_id=user.id,
+        entry_type="decision",
+        content=content
+        or f"Decision: the compiler folds confident notes for {project.id} into the project context.",
+        confidence=confidence,
+        claim_class="note",
+        freshness_class="current",
+    )
+    db_session.add(note)
+    await db_session.commit()
+    await db_session.refresh(note)
+    return note
+
+
+async def test_sweep_selects_and_compiles_project_with_only_eligible_notes(
+    sweep_session: AsyncSession, sweep_factory
+) -> None:
+    """kb-stale-visible — a project whose only pending material is confident
+    notes is still selected (they now count toward the sweep) and the sweep
+    promotes + folds the note in that single compile."""
+    user = await _sweep_user(sweep_session)
+    project = await _project(sweep_session, user, schedule="nightly")
+    note = await _add_note(sweep_session, project, user)
+    note_id = note.id
+
+    result = await run_kb_compile_sweep(
+        sweep_session, limit=100, session_factory=sweep_factory
+    )
+
+    assert result["selected"] == 1
+    assert result["compiled"] == 1
+    assert result["failed"] == 0
+
+    promoted = (
+        await sweep_session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.id == note_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert promoted.claim_class == "claim"
+    assert promoted.compiled_at is not None
+
+
+async def test_sweep_near_duplicate_note_compiles_once_then_not_reselected(
+    sweep_session: AsyncSession, sweep_factory
+) -> None:
+    """kb-stale-visible — a note that only duplicates an already-compiled claim
+    is stamped superseded_by on its first (and only) compile, so the project
+    stops counting it as pending work and is not re-selected on the next sweep."""
+    user = await _sweep_user(sweep_session)
+    project = await _project(sweep_session, user, schedule="nightly")
+    content = (
+        "Decision: the compiler folds confident notes into the project "
+        "context during housekeeping so stale projects refresh themselves."
+    )
+    now = datetime.now(timezone.utc)
+    claim = KnowledgeEntry(
+        project_id=project.id,
+        session_id=f"ses_{uuid.uuid4().hex[:8]}",
+        user_id=user.id,
+        entry_type="decision",
+        content=content,
+        confidence=0.9,
+        claim_class="claim",
+        freshness_class="current",
+        compiled_at=now,
+    )
+    sweep_session.add(claim)
+    await sweep_session.commit()
+    await sweep_session.refresh(claim)
+    claim_id = claim.id
+
+    note = await _add_note(sweep_session, project, user, content=content)
+    note_id = note.id
+
+    first = await run_kb_compile_sweep(
+        sweep_session, limit=100, session_factory=sweep_factory
+    )
+    assert first["selected"] == 1
+    # Nothing new to fold — the note only duplicates an already-compiled claim
+    # — so the pass records no ContextCompilation, but the housekeeping still
+    # stamps the duplicate and advances the project's compile clock.
+    assert first["compiled"] == 0
+    assert first["skipped_no_pending"] == 1
+
+    dup = (
+        await sweep_session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.id == note_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert dup.claim_class == "note"
+    assert dup.superseded_by == claim_id
+
+    second = await run_kb_compile_sweep(
+        sweep_session, limit=100, session_factory=sweep_factory
+    )
+    assert second["selected"] == 0
+    assert second["compiled"] == 0
+
+
+async def test_threshold_counts_claims_not_notes(
+    sweep_session: AsyncSession,
+) -> None:
+    """Review fix: eligible notes count toward the nightly/weekly windows but
+    not toward compile_after_claims, so notes the compiler won't promote
+    (reader-authored) can never re-select an 'off' project every sweep."""
+    user = await _sweep_user(sweep_session)
+    project = await _project(sweep_session, user, schedule="off", after_claims=1)
+    await _add_note(sweep_session, project, user)
+
+    due = await select_due_projects(
+        sweep_session, now=datetime.now(timezone.utc), limit=100
+    )
+    assert project.id not in [row[0] for row in due]
+
+
+async def test_threshold_still_fires_within_a_day_for_claims(
+    sweep_session: AsyncSession,
+) -> None:
+    """Review fix: the threshold keeps its original behaviour. A project that
+    compiled an hour ago and has reached compile_after_claims real pending
+    claims is selected again; no 24-hour bound applies to the threshold."""
+    user = await _sweep_user(sweep_session)
+    now = datetime.now(timezone.utc)
+    project = await _project(
+        sweep_session,
+        user,
+        schedule="off",
+        after_claims=2,
+        last_scheduled=now - timedelta(hours=1),
+    )
+    await _add_claims(sweep_session, project, user, 2)
+
+    due = await select_due_projects(sweep_session, now=now, limit=100)
+    assert project.id in [row[0] for row in due]
+
+
+async def test_compile_status_counts_only_editor_notes(
+    client: AsyncClient, auth_headers: dict, db_session: AsyncSession, test_user: User
+) -> None:
+    """Review fix: eligible_notes on compile-status counts only notes the
+    compiler will promote. A note from someone who is not an editor (a
+    captured-session reader) is never promoted automatically, so it must not
+    keep the stale banner up forever."""
+    project = await _project(db_session, test_user, schedule="off")
+    await _add_note(db_session, project, test_user)
+    reader = await _sweep_user(db_session)
+    await _add_note(
+        db_session,
+        project,
+        reader,
+        content="A reader's note that the compiler will not promote automatically here.",
+    )
+
+    resp = await client.get(
+        f"/api/v1/projects/{project.id}/compile-status", headers=auth_headers
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["eligible_notes"] == 1
+    assert body["pending_claims"] == 0
+    assert body["days_since_compile"] is None
+    assert body["compile_needed"] is True

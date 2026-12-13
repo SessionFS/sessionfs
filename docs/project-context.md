@@ -119,6 +119,14 @@ waiting, and offers a one-click compile when it is out of date. On a
 self-hosted server the schedule only takes effect once the operator runs the
 [compile sweep](self-hosted.md#scheduled-kb-compile-sweep).
 
+A compile folds gate-passing notes (confidence ≥ 0.8 and at least 50
+characters) into the context as claims — the same gate as bulk promote — so a
+project whose only waiting work is confident notes still refreshes, even with
+the schedule left at `off`. The Overview banner ("Context not refreshed in N
+days · M updates waiting") shows to anyone who can read the project, not only
+editors; when the schedule is `off` an editor gets a **Turn on auto-refresh**
+button alongside **Compile now**.
+
 ### `sfs project set-context`
 
 Set the context from a file (useful for CI or scripting).

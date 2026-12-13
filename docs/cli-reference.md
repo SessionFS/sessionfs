@@ -1008,7 +1008,10 @@ Accepting or declining it works through the usual `sfs project transfer`.
 
 ### `sfs project show`
 
-Display the current project context with metadata.
+Display the current project context with metadata. It also prints the
+compile schedule, when the project last compiled and how many updates are
+waiting ("Last compile: 12 days ago · 40 updates waiting"), with a hint to
+run `sfs project compile-schedule nightly` when the schedule is off.
 
 ```
 sfs project show

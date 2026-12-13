@@ -4400,6 +4400,22 @@
             "title": "Compile Schedule",
             "type": "string"
           },
+          "days_since_compile": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days Since Compile"
+          },
+          "eligible_notes": {
+            "default": 0,
+            "title": "Eligible Notes",
+            "type": "integer"
+          },
           "last_compile_at": {
             "anyOf": [
               {
@@ -8308,6 +8324,17 @@
             "title": "Compiled Entries",
             "type": "integer"
           },
+          "days_since_compile": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days Since Compile"
+          },
           "decayed_count": {
             "default": 0,
             "title": "Decayed Count",
@@ -8315,6 +8342,11 @@
           },
           "dismissed_entries": {
             "title": "Dismissed Entries",
+            "type": "integer"
+          },
+          "eligible_notes": {
+            "default": 0,
+            "title": "Eligible Notes",
             "type": "integer"
           },
           "last_compilation_at": {
@@ -46716,7 +46748,7 @@
     },
     "/api/v1/projects/{project_id}/compile-status": {
       "get": {
-        "description": "Compile status + staleness signal for a project (GitHub #93).\n\n``compile_needed`` is the dashboard banner trigger: it fires when there\nis at least one pending claim and the last compile is older than 24h (or\nthere has never been one), or when there are 20+ pending claims\nregardless of age.",
+        "description": "Compile status + staleness signal for a project (GitHub #93).\n\n``compile_needed`` is the dashboard banner trigger: it fires when there\nis at least one pending work item (a pending claim, auto-promotable\nevidence, or an eligible note — see ``work_total``) and the last compile\nis older than 24h (or there has never been one), or when there are 20+\npending work items regardless of age.",
         "operationId": "project_compile_status_api_v1_projects__project_id__compile_status_get",
         "parameters": [
           {

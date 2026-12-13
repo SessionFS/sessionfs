@@ -160,6 +160,8 @@ function makeCompileStatus(overrides: Record<string, unknown> = {}) {
     data: {
       last_compile_at: null,
       pending_claims: 0,
+      eligible_notes: 0,
+      days_since_compile: null,
       compile_needed: false,
       compile_schedule: 'nightly',
       compile_after_claims: null,
@@ -709,14 +711,14 @@ describe('ProjectDetail', () => {
     it('shows the banner with a one-click compile when the context is stale', async () => {
       setProjectData();
       hooks.useCompileStatus.mockReturnValue(
-        makeCompileStatus({ compile_needed: true, pending_claims: 7 }),
+        makeCompileStatus({ compile_needed: true, pending_claims: 7, days_since_compile: 3 }),
       );
       const compile = makeMutation();
       hooks.useCompileProject.mockReturnValue(compile);
       renderPage();
 
-      expect(screen.getByText(/compile needed/i)).toBeInTheDocument();
-      expect(screen.getByText(/7 pending claims not yet in context/i)).toBeInTheDocument();
+      expect(screen.getByText(/context not refreshed in 3 days/i)).toBeInTheDocument();
+      expect(screen.getByText(/7 updates waiting/i)).toBeInTheDocument();
       await userEvent.setup().click(screen.getByRole('button', { name: /compile now/i }));
       expect(compile.mutate).toHaveBeenCalled();
     });
@@ -727,7 +729,70 @@ describe('ProjectDetail', () => {
         makeCompileStatus({ compile_needed: false, pending_claims: 2, last_compile_at: '2026-10-23T10:00:00Z' }),
       );
       renderPage();
-      expect(screen.queryByText(/compile needed/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/updates waiting/i)).not.toBeInTheDocument();
+    });
+
+    it('shows the banner to a reader with no action buttons', () => {
+      setProjectData({ can_edit: false });
+      hooks.useCompileStatus.mockReturnValue(
+        makeCompileStatus({ compile_needed: true, pending_claims: 1, days_since_compile: 2 }),
+      );
+      renderPage();
+
+      expect(screen.getByText(/context not refreshed in 2 days/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 update waiting/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /compile now/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /turn on auto-refresh/i })).not.toBeInTheDocument();
+    });
+
+    it('offers "Turn on auto-refresh" when the schedule is off and calls the settings mutation', async () => {
+      setProjectData();
+      hooks.useCompileStatus.mockReturnValue(
+        makeCompileStatus({ compile_needed: true, pending_claims: 1, days_since_compile: 1, compile_schedule: 'off' }),
+      );
+      const settings = makeMutation();
+      hooks.useUpdateProjectSettings.mockReturnValue(settings);
+      renderPage();
+
+      expect(screen.getByText(/context not refreshed in 1 day/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /compile now/i })).toBeInTheDocument();
+      await userEvent.setup().click(screen.getByRole('button', { name: /turn on auto-refresh/i }));
+      expect(settings.mutate).toHaveBeenCalledWith(
+        { auto_narrative: expect.any(Boolean), compile_schedule: 'nightly' },
+        expect.any(Object),
+      );
+    });
+
+    it('shows only "Compile now" when the schedule is already on', () => {
+      setProjectData();
+      hooks.useCompileStatus.mockReturnValue(
+        makeCompileStatus({ compile_needed: true, pending_claims: 1, compile_schedule: 'nightly' }),
+      );
+      renderPage();
+
+      expect(screen.getByRole('button', { name: /compile now/i })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /turn on auto-refresh/i })).not.toBeInTheDocument();
+    });
+
+    it('counts eligible notes into the waiting total', () => {
+      setProjectData();
+      hooks.useCompileStatus.mockReturnValue(
+        makeCompileStatus({ compile_needed: true, pending_claims: 3, eligible_notes: 2, days_since_compile: 5 }),
+      );
+      renderPage();
+
+      expect(screen.getByText(/context not refreshed in 5 days/i)).toBeInTheDocument();
+      expect(screen.getByText(/5 updates waiting/i)).toBeInTheDocument();
+    });
+
+    it('says the context was never compiled when there is no compile yet', () => {
+      setProjectData();
+      hooks.useCompileStatus.mockReturnValue(
+        makeCompileStatus({ compile_needed: true, pending_claims: 1, days_since_compile: null }),
+      );
+      renderPage();
+
+      expect(screen.getByText(/context never compiled/i)).toBeInTheDocument();
     });
 
     it('shows the last-compiled and pending-claims line in the Overview card', () => {

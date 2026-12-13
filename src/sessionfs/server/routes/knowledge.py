@@ -18,8 +18,9 @@ from sessionfs.server.db.engine import get_db
 from sessionfs.server.db.models import ContextCompilation, KnowledgeEntry, Project, User
 from sessionfs.server.services.knowledge import (
     auto_promotable_evidence_clauses,
-    compile_work_condition,
     pending_claim_clauses,
+    pending_work_condition,
+    promotable_note_clauses,
 )
 from sessionfs.server.services.org_concurrency import org_slot, project_scope
 from sessionfs.server.services.personas import (
@@ -173,6 +174,11 @@ class CompileHistoryItem(BaseModel):
 class CompileStatusResponse(BaseModel):
     last_compile_at: datetime | None = None
     pending_claims: int = 0
+    # eligible_notes — notes (claim_class='note') that compile now folds into
+    # claims (confidence >= 0.8, length >= 50, not dismissed/superseded/held).
+    eligible_notes: int = 0
+    # days_since_compile — None when the project has never been compiled.
+    days_since_compile: int | None = None
     compile_needed: bool = False
     compile_schedule: str = "nightly"
     compile_after_claims: int | None = None
@@ -319,6 +325,12 @@ class HealthResponse(BaseModel):
     # /entries/bulk-promote). Separate from pending_entries to avoid the
     # historical inflation bug where this count was lumped into "pending".
     uncompiled_notes: int = 0
+    # eligible_notes — notes that compile now folds into claims (same gate
+    # as bulk_promote: confidence >= 0.8 AND len(content) >= 50 AND not
+    # dismissed/superseded/held, plus current/aging freshness).
+    eligible_notes: int = 0
+    # days_since_compile — None when the project has never been compiled.
+    days_since_compile: int | None = None
     # auto_promotable_evidence — evidence (claim_class='evidence') that
     # the compiler's Phase 2a auto-promotion will convert to claims and
     # then compile. Criteria: confidence >= 0.5 AND len(content) >= 30
@@ -341,6 +353,31 @@ class HealthResponse(BaseModel):
 
 from sessionfs.server.services.knowledge import word_overlap as _word_overlap  # noqa: E402
 from sessionfs.server.services.rules import split_context_sections as _split_context_sections  # noqa: E402
+
+
+async def _eligible_note_count(db: AsyncSession, project: Project) -> int:
+    """Notes the next compile will promote: the promotable-note gate plus the
+    editor check the compiler applies, so notes from captured-session readers
+    (never promoted automatically) don't count as waiting work."""
+    from sessionfs.server.auth.project_access import (
+        editor_authored_clause,
+        project_restricts_visibility,
+    )
+
+    restricted = await project_restricts_visibility(db, project)
+    result = await db.execute(
+        select(func.count(KnowledgeEntry.id)).where(
+            KnowledgeEntry.project_id == project.id,
+            *promotable_note_clauses(),
+            editor_authored_clause(
+                KnowledgeEntry.user_id,
+                project,
+                KnowledgeEntry.actor_type,
+                restricted=restricted,
+            ),
+        )
+    )
+    return result.scalar() or 0
 
 
 async def _get_project_or_404(project_id: str, db: AsyncSession, user_id: str | None = None) -> Project:
@@ -1485,21 +1522,27 @@ async def project_compile_status(
     """Compile status + staleness signal for a project (GitHub #93).
 
     ``compile_needed`` is the dashboard banner trigger: it fires when there
-    is at least one pending claim and the last compile is older than 24h (or
-    there has never been one), or when there are 20+ pending claims
-    regardless of age.
+    is at least one pending work item (a pending claim, auto-promotable
+    evidence, or an eligible note — see ``work_total``) and the last compile
+    is older than 24h (or there has never been one), or when there are 20+
+    pending work items regardless of age.
     """
     project = await _get_project_or_404(project_id, db, user.id)
 
     now = datetime.now(timezone.utc)
 
+    # pending_claims keeps its pre-note meaning (pending claims + auto-
+    # promotable evidence); eligible notes are counted separately so callers
+    # can show "M updates waiting" without conflating the two.
     pending_result = await db.execute(
         select(func.count(KnowledgeEntry.id)).where(
             KnowledgeEntry.project_id == project_id,
-            compile_work_condition(),
+            pending_work_condition(),
         )
     )
     pending_claims = pending_result.scalar() or 0
+
+    eligible_notes = await _eligible_note_count(db, project)
 
     last_compile_result = await db.execute(
         select(ContextCompilation.compiled_at)
@@ -1522,7 +1565,9 @@ async def project_compile_status(
     stale_window = now - timedelta(hours=24)
     last_utc = _as_utc(last_compile_at)
     older_than_24h = last_utc is None or last_utc < stale_window
-    compile_needed = (pending_claims >= 1 and older_than_24h) or pending_claims >= 20
+    work_total = pending_claims + eligible_notes
+    days_since_compile = (now - last_utc).days if last_utc is not None else None
+    compile_needed = (work_total >= 1 and older_than_24h) or work_total >= 20
 
     schedule = getattr(project, "compile_schedule", "nightly")
     last_scheduled = getattr(project, "last_scheduled_compile_at", None)
@@ -1554,6 +1599,8 @@ async def project_compile_status(
     return CompileStatusResponse(
         last_compile_at=last_compile_at,
         pending_claims=pending_claims,
+        eligible_notes=eligible_notes,
+        days_since_compile=days_since_compile,
         compile_needed=compile_needed,
         compile_schedule=schedule,
         compile_after_claims=getattr(project, "compile_after_claims", None),
@@ -1657,7 +1704,7 @@ async def project_health(
     db: AsyncSession = Depends(get_db),
 ) -> HealthResponse:
     """Get knowledge health status for a project."""
-    await _get_project_or_404(project_id, db, user.id)
+    health_project = await _get_project_or_404(project_id, db, user.id)
 
     # Total entries
     total_result = await db.execute(
@@ -1693,6 +1740,11 @@ async def project_health(
         )
     )
     uncompiled_notes = uncompiled_notes_result.scalar() or 0
+
+    # Eligible notes — the subset of uncompiled notes that compile now folds
+    # into claims (the bulk_promote gate). Separate from uncompiled_notes so
+    # the operator can see "33 notes, 12 ready to fold in on next compile".
+    eligible_notes = await _eligible_note_count(db, health_project)
 
     # Auto-promotable evidence — tk_935a4eb62be94676 R1 MEDIUM 1 + R2
     # LOW 1. The count must represent evidence that will (a) auto-promote
@@ -1745,6 +1797,14 @@ async def project_health(
         .limit(1)
     )
     last_compilation_at = last_compilation_result.scalar_one_or_none()
+    days_since_compile = None
+    if last_compilation_at is not None:
+        last_utc = last_compilation_at
+        if last_utc.tzinfo is None:
+            last_utc = last_utc.replace(tzinfo=timezone.utc)
+        else:
+            last_utc = last_utc.astimezone(timezone.utc)
+        days_since_compile = (datetime.now(timezone.utc) - last_utc).days
 
     # Context document analysis
     project = await _get_project_or_404(project_id, db, user.id)
@@ -1849,16 +1909,15 @@ async def project_health(
             f"{' + '.join(parts)} — run compile to fold them into "
             f"the project context"
         )
-    # Notes never auto-promote — surface a separate hint so the operator
-    # knows to call bulk_promote (or update_entry_confidence + promote_entry).
-    # tk_935a4eb62be94676 — previously these were lumped into pending_entries
-    # and the "Run compile" recommendation fired when there was nothing for
-    # compile to do.
+    # Notes now auto-promote at compile time (kb-stale-visible): surface a
+    # hint pointing at compile, not bulk_promote. tk_935a4eb62be94676 —
+    # previously these were lumped into pending_entries and the "Run compile"
+    # recommendation fired when there was nothing for compile to do.
     if uncompiled_notes > 0:
         plural = "note" if uncompiled_notes == 1 else "notes"
         recommendations.append(
-            f"{uncompiled_notes} uncompiled {plural} — call bulk_promote "
-            f"to convert eligible notes into claims, then compile"
+            f"{uncompiled_notes} uncompiled {plural} — compile now folds "
+            f"eligible notes (confidence >= 0.8) into the project context"
         )
     max_budget = getattr(project, "kb_max_context_words", 8000) or 8000
     if word_count > int(max_budget * 0.75):
@@ -1889,6 +1948,8 @@ async def project_health(
         total_entries=total_entries,
         pending_entries=pending_entries,
         uncompiled_notes=uncompiled_notes,
+        eligible_notes=eligible_notes,
+        days_since_compile=days_since_compile,
         auto_promotable_evidence=auto_promotable_evidence,
         compiled_entries=compiled_entries,
         dismissed_entries=dismissed_entries,

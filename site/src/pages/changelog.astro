@@ -17,6 +17,28 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.3 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.3</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 13, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Project context no longer goes stale quietly</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> compile now folds in knowledge notes with confidence 0.8 or higher, using the same rules as bulk promote: notes from people who can only read the project are left alone, notes held by an approval policy wait for approval, and a note that repeats an active claim is marked superseded by it instead of being counted again on every compile. Before, only evidence was promoted, so notes added by agents could wait for weeks without reaching the context. Everything happens in the compile&rsquo;s single transaction.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the scheduled compile sweep counts notes that compile can fold in as work, while its &ldquo;compile after N updates&rdquo; threshold still counts only claims. Scheduled compiles record no person as the one who promoted a note.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> compile status and knowledge health report <span class="font-mono text-accent text-sm">eligible_notes</span> (counting only notes from people who can edit the project) and <span class="font-mono text-accent text-sm">days_since_compile</span>.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Changed:</strong> everyone who can read a project now sees on the project page when its context needs a refresh (&ldquo;Context not refreshed in 12 days &middot; 40 updates waiting&rdquo;). Editors get <strong>Compile now</strong>, and <strong>Turn on auto-refresh</strong> when the project&rsquo;s compile schedule is off. Before, only editors saw the banner.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Changed:</strong> <span class="font-mono text-accent text-sm">sfs project show</span> prints when the project last compiled and how many updates are waiting, with a hint to turn on the nightly schedule when it is off.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13785 backend tests + 2586 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.2 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +46,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.2</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 12, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Onboarding patch for the review loop</h2>
         <ul class="space-y-2 text-base text-muted">
