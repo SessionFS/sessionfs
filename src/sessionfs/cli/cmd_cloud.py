@@ -80,6 +80,9 @@ def _resolve_max_member_size(
     # (2) Server discovery — short timeout so a slow server doesn't block
     # every `sfs push`. Older servers that pre-date Task 2 won't return
     # the field; we treat that as "no server value" and fall through.
+    # Why discovery failed decides the hint: only a server that answered
+    # 200 without the field is too old; a 429, 5xx or network error is not.
+    failure: str | None = None
     if api_url and api_key:
         try:
             import httpx as _httpx
@@ -95,18 +98,31 @@ def _resolve_max_member_size(
                     if isinstance(raw, int) and raw > 0:
                         _max_member_size_cache = raw
                         return _max_member_size_cache
+                failure = "old_server"
+            elif resp.status_code == 429:
+                failure = "the server is rate limiting requests (HTTP 429)"
+            else:
+                failure = f"the server answered HTTP {resp.status_code}"
         except Exception:
-            # Network error / DNS / 5xx / JSON parse error — fall through.
-            pass
+            # Network error / DNS / JSON parse error — fall through.
+            failure = "the server could not be reached"
 
     # (3) Final fallback.
     import logging as _logging
-    _logging.getLogger("sessionfs.cli").warning(
-        "Could not discover sync member-size cap from server; "
-        "falling back to %d MB literal. Set SFS_MAX_SYNC_MEMBER_BYTES_PAID "
-        "to silence this warning, or upgrade the server to v0.10.27+.",
-        50,
-    )
+    if failure is None or failure == "old_server":
+        _logging.getLogger("sessionfs.cli").warning(
+            "Could not discover sync member-size cap from server; "
+            "falling back to %d MB literal. Set SFS_MAX_SYNC_MEMBER_BYTES_PAID "
+            "to silence this warning, or upgrade the server to v0.10.27+.",
+            50,
+        )
+    else:
+        _logging.getLogger("sessionfs.cli").warning(
+            "Could not read the sync size limit because %s; "
+            "falling back to %d MB per file for this run.",
+            failure,
+            50,
+        )
     _max_member_size_cache = 50 * 1024 * 1024
     return _max_member_size_cache
 
@@ -887,7 +903,12 @@ def list_remote(
 
 def sync_all() -> None:
     """Bidirectional sync: push local changes, pull remote-only sessions."""
-    from sessionfs.sync.client import SyncConflictError, SyncDeletedError
+    from sessionfs.sync.client import (
+        SyncClient,
+        SyncConflictError,
+        SyncDeletedError,
+        SyncError,
+    )
 
     # Construct the client FIRST so auth/config failures (no API key,
     # bad URL, etc.) exit before we touch the exclusion list.
@@ -1034,7 +1055,13 @@ def sync_all() -> None:
                         push_results[sid] = "skipped"
                     except Exception as exc:
                         push_results[sid] = "error"
-                        err_console.print(f"[red]Push failed for {sid[:12]}: {exc}[/red]")
+                        if SyncClient.is_rate_limited_error(exc):
+                            err_console.print(
+                                f"[yellow]Deferred {sid[:12]}: server rate limit; "
+                                f"it will go up on the next sync.[/yellow]"
+                            )
+                        else:
+                            err_console.print(f"[red]Push failed for {sid[:12]}: {exc}[/red]")
 
             push_tasks = [_push_one(sid) for sid in local_by_id]
             await asyncio.gather(*push_tasks)
@@ -1076,7 +1103,13 @@ def sync_all() -> None:
                             _update_manifest_sync(target_dir, result.etag)
                             return True
                     except Exception as exc:
-                        err_console.print(f"[red]Pull failed for {sid[:12]}: {exc}[/red]")
+                        if SyncClient.is_rate_limited_error(exc):
+                            err_console.print(
+                                f"[yellow]Deferred pull of {sid[:12]}: server rate "
+                                f"limit; it will come down on the next sync.[/yellow]"
+                            )
+                        else:
+                            err_console.print(f"[red]Pull failed for {sid[:12]}: {exc}[/red]")
                 return False
 
             pull_tasks = [
@@ -1094,7 +1127,21 @@ def sync_all() -> None:
 
     try:
         console.print("Fetching remote sessions...")
-        pushed, pulled, conflicts, errors, skipped = asyncio.run(_sync())
+        try:
+            pushed, pulled, conflicts, errors, skipped = asyncio.run(_sync())
+        except SyncError as exc:
+            # Listing remote sessions failed before any per-session work: show
+            # one clear line instead of a traceback.
+            if SyncClient.is_rate_limited_error(exc):
+                err_console.print(
+                    "[yellow]The server is rate limiting this account right now, "
+                    "so sync stopped before it started. Nothing was changed. If "
+                    "the daemon is running it syncs on its own; otherwise try "
+                    "again in a minute.[/yellow]"
+                )
+            else:
+                err_console.print(f"[red]Sync failed: {exc}[/red]")
+            raise typer.Exit(1)
         color = "green" if errors == 0 else "yellow"
         summary = f"Sync complete: {pushed} pushed, {pulled} pulled, {conflicts} conflicts"
         if skipped > 0:

@@ -127,6 +127,19 @@ class AmpWatcher:
                 convert_amp_to_sfs,
             )
 
+            from sessionfs.watchers.capture_guard import skip_excluded_before_parse
+
+            if skip_excluded_before_parse(
+                self._store,
+                self._tracked,
+                tool="amp",
+                native_id=native_id,
+                native_path=str(native_path),
+                mtime=mtime,
+                size=size,
+            ):
+                return
+
             amp_session = parse_amp_session(native_path)
 
             sfs_id = session_id_from_native(native_id)

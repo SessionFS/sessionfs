@@ -422,6 +422,8 @@ Database migrations run automatically as a Helm pre-upgrade hook.
 
 **Upgrading to v0.34.2** runs no migrations and needs no new settings. If you registered your GitHub App from an older `github-app-manifest.json`, give it **Checks: Read & write** and organization **Members: Read** and turn **Redirect on update** off (see [Git Integration](/git-integration/#merge-check)); the merge check and repository verification need them. Service keys for review loop workers need `loops:read` and `loops:write` (see [Worker Review Loop](/review-loop/)).
 
+**Upgrading to v0.34.4** runs no migrations and needs no new settings. Rate-limited responses (`429`) now carry `Retry-After`, which v0.34.4 clients honour instead of failing the sync; update the CLI and daemon on your developers' machines to get the sync fixes.
+
 **Upgrading to v0.34.3** runs no migrations and needs no new settings. Compiles, including the scheduled compile sweep, now also fold in confident knowledge notes, so projects whose only waiting work is notes start refreshing again.
 
 **Upgrading to v0.29.14** runs migrations 131 (`artifacts`, `artifact_edges`, `artifact_tags`), 132 (`eval_suites`, `eval_cases`, `artifact_family_requirements`) and 133 (`eval_runs`, `eval_case_results`, `agent_runs.eval_run_id` and the `grader` run role); all are additive. API keys gain the `evals:read`, `evals:write`, `artifacts:read` and `artifacts:write` scopes. To clear eval outputs past their retention (180 days by default), call `POST /api/v1/admin/sweeps/eval-outputs` daily with a `platform_sweeps:run` key, or enable the chart's opt-in `api.evalOutputs` CronJob. A project holding evaluation or artifact data can't be merged yet.

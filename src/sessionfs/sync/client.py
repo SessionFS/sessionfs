@@ -24,6 +24,14 @@ logger = logging.getLogger("sessionfs.sync")
 _MAX_RETRIES = 3
 _BACKOFF_BASE = 1.0  # seconds
 _RETRYABLE_STATUS = {429, 502, 503, 504}
+# A 429 pauses every request this process makes with the same key until the
+# server's Retry-After has passed (the server limit is per key, so retrying
+# other requests sooner only spends the window again). Older servers send no
+# Retry-After; then the pause starts at 10 s and doubles per attempt.
+_RATE_LIMIT_FALLBACK_SECONDS = 10.0
+_RATE_LIMIT_MAX_WAIT_SECONDS = 120.0
+# (api_url, key fingerprint) -> time.monotonic() deadline
+_rate_limit_until: dict[tuple[str, str], float] = {}
 
 # Chunked uploads (GitHub #91): archives above this size use the resumable
 # multipart path when the server supports it. Below it, a single-shot PUT is
@@ -162,6 +170,18 @@ class SyncTimeoutError(SyncError):
         super().__init__(message)
 
 
+class SyncOwnershipError(SyncError):
+    """The session id is already stored on the server under another account.
+
+    Retrying can never succeed, so the daemon pauses the session at once
+    instead of counting it as a transient failure.
+    """
+
+    def __init__(self, session_id: str, message: str):
+        self.session_id = session_id
+        super().__init__(message)
+
+
 class SyncTooLargeError(SyncError):
     """Server rejected the upload because a file exceeds the per-member size cap.
 
@@ -204,6 +224,13 @@ def _raise_push_error(
         if code == "etag_mismatch":
             raise SyncConflictError(
                 current_etag=details.get("current_etag", ""), message=message
+            )
+        if "claimed by another user" in str(message):
+            raise SyncOwnershipError(
+                session_id,
+                "This session id is already stored on the server under another "
+                "SessionFS account, so it can't be pushed from this one. Sign in "
+                "as that account to sync it, or leave it local.",
             )
         # Other 409s (chunked missing_parts / upload_not_pending /
         # upload_expired) are transient state, not a version conflict.
@@ -303,6 +330,11 @@ class SyncClient:
             else resolve_transfer_timeout()
         )
         self._client: httpx.AsyncClient | None = None
+        # True: a 429 is waited out (Retry-After) and the request retried,
+        # which suits a one-off CLI command. The daemon sets False so a 429
+        # fails the request at once and the work is picked up next cycle,
+        # instead of blocking its loop for up to the pause.
+        self.wait_on_rate_limit = True
 
     def _transfer_timeout(self) -> httpx.Timeout:
         """Long read/write budget for archives; connecting stays fast-fail."""
@@ -322,6 +354,67 @@ class SyncClient:
                 timeout=httpx.Timeout(_METADATA_TIMEOUT),
             )
         return self._client
+
+    def _rate_gate_key(self) -> tuple[str, str]:
+        import hashlib
+
+        return (self.api_url, hashlib.sha256(self.api_key.encode()).hexdigest()[:16])
+
+    async def _wait_for_rate_gate(self) -> None:
+        """Sleep while a recent 429 for this server and key is still in force."""
+        import asyncio
+        import time
+
+        until = _rate_limit_until.get(self._rate_gate_key())
+        if until is None:
+            return
+        wait = until - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    def _open_rate_gate(self, retry_after: str | None, attempt: int) -> float:
+        """Record a 429 and return how long requests now pause, in seconds."""
+        import time
+
+        wait: float | None = None
+        if retry_after:
+            try:
+                wait = float(retry_after)
+            except (ValueError, TypeError):
+                wait = None
+            if wait is not None and (not math.isfinite(wait) or wait < 0):
+                wait = None
+        if wait is None:
+            wait = _RATE_LIMIT_FALLBACK_SECONDS * (2**attempt)
+        wait = min(max(wait, 1.0), _RATE_LIMIT_MAX_WAIT_SECONDS)
+        key = self._rate_gate_key()
+        now = time.monotonic()
+        previous = _rate_limit_until.get(key, 0.0)
+        if previous <= now:
+            # Only the first 429 of a burst logs; concurrent requests that hit
+            # the same limit just wait on the shared deadline.
+            logger.warning(
+                "Server rate limit reached; pausing requests for %.0fs", wait
+            )
+        _rate_limit_until[key] = max(previous, now + wait)
+        return _rate_limit_until[key] - now
+
+    def rate_limit_active(self) -> bool:
+        """True while a recent 429 for this server and key is in force.
+
+        Callers making their own best-effort requests (status pings, settings
+        refreshes) skip them while this holds, so they don't spend the
+        server's window the real sync work is waiting for.
+        """
+        import time
+
+        until = _rate_limit_until.get(self._rate_gate_key())
+        return until is not None and until > time.monotonic()
+
+    def note_response(self, resp: Any) -> None:
+        """Let requests made outside this client share its 429 pause."""
+        if getattr(resp, "status_code", None) == 429:
+            self._open_rate_gate(resp.headers.get("retry-after"), 0)
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -349,6 +442,13 @@ class SyncClient:
         last_exc: Exception | None = None
 
         for attempt in range(_MAX_RETRIES):
+            if not self.wait_on_rate_limit and self.rate_limit_active():
+                raise SyncError(
+                    "Request not sent: SyncError: Server returned 429 "
+                    "(rate limit still in force)"
+                )
+            await self._wait_for_rate_gate()
+            rate_limited = False
             try:
                 resp = await client.request(
                     method,
@@ -363,8 +463,10 @@ class SyncClient:
                     # as a read timeout, one hop further out.
                     raise SyncTimeoutError(self.transfer_timeout, gateway=True)
                 last_exc = SyncError(f"Server returned {resp.status_code}")
-                # Respect Retry-After header from 429 responses
                 retry_after = resp.headers.get("retry-after")
+                if resp.status_code == 429:
+                    rate_limited = True
+                    self._open_rate_gate(retry_after, attempt)
             except (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError) as exc:
                 if (
                     isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout))
@@ -383,7 +485,13 @@ class SyncClient:
                 last_exc = exc
                 retry_after = None
 
+            if rate_limited and not self.wait_on_rate_limit:
+                break
             if attempt < _MAX_RETRIES - 1:
+                if rate_limited:
+                    # The wait happens in _wait_for_rate_gate at the top of
+                    # the next attempt, shared with every other request.
+                    continue
                 delay = _BACKOFF_BASE * (2**attempt)
                 if retry_after:
                     try:
@@ -402,6 +510,11 @@ class SyncClient:
         raise SyncError(
             f"Request failed after {_MAX_RETRIES} attempts: {_describe_exc(last_exc)}"
         )
+
+    @staticmethod
+    def is_rate_limited_error(exc: BaseException) -> bool:
+        """True when ``exc`` is the final failure of a rate-limited request."""
+        return isinstance(exc, SyncError) and "Server returned 429" in str(exc)
 
     def _check_auth(self, resp: httpx.Response) -> None:
         if resp.status_code in (401, 403):

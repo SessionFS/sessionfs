@@ -146,6 +146,19 @@ class ClineWatcher:
                 convert_cline_to_sfs,
             )
 
+            from sessionfs.watchers.capture_guard import skip_excluded_before_parse
+
+            if skip_excluded_before_parse(
+                self._store,
+                self._tracked,
+                tool=self._tool,
+                native_id=native_id,
+                native_path=str(task_path),
+                mtime=mtime,
+                size=size,
+            ):
+                return
+
             cline_session = parse_cline_session(task_path, tool=self._tool)
 
             if cline_session.message_count < 2:

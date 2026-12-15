@@ -295,7 +295,19 @@ class SessionIndex:
         )
 
     def upsert_tracked_session(self, ref: NativeSessionRef) -> None:
-        """Insert or update a tracked session mapping."""
+        """Insert or update a tracked session mapping.
+
+        A link to a session that isn't indexed (an excluded session skipped
+        by the capture guard, say) is stored as NULL rather than failing the
+        foreign key: the row still does its job of change detection.
+        """
+        sfs_session_id = ref.sfs_session_id
+        if sfs_session_id is not None:
+            linked = self.conn.execute(
+                "SELECT 1 FROM sessions WHERE session_id = ?", (sfs_session_id,)
+            ).fetchone()
+            if linked is None:
+                sfs_session_id = None
         self.conn.execute(
             """
             INSERT INTO tracked_sessions (
@@ -314,7 +326,7 @@ class SessionIndex:
                 ref.native_session_id,
                 ref.tool,
                 ref.native_path,
-                ref.sfs_session_id,
+                sfs_session_id,
                 ref.last_mtime,
                 ref.last_size,
                 ref.last_captured_at,

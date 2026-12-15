@@ -43,7 +43,7 @@ If your organization needs physical isolation, its own database, its own storage
 
 ### Rate limits
 
-- **Per API key:** 120 requests per minute by default, counted by each API instance (`SFS_RATE_LIMIT_PER_MINUTE`). Over the limit: `429`.
+- **Per API key:** 120 requests per minute by default, counted by each API instance (`SFS_RATE_LIMIT_PER_MINUTE`). Over the limit: `429` with a `Retry-After` header giving the seconds until the next request is accepted. Since v0.34.4, `sfs sync` waits that long and the daemon leaves the rest of its sync round for the next one.
 - **At the edge:** the hosted service also rate-limits sign-in, license activation, webhook endpoints, handoff previews and public share pages before requests reach the API.
 - **Per person:** each user can have two session helper questions and meeting or chat extractions running at a time (the two share one count) on each API instance. Another one gets `409 helper_busy` or `409 extraction_busy`.
 - **Per feature:** some features have their own limits, such as the number of knowledge entries per hour or the org's monthly helper token budget. Those are described on each feature's page.

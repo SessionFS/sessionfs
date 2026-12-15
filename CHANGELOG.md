@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.4] - 2026-12-15
+
+**Sync patch: rate limits, sessions owned by another account, and excluded sessions.** No migrations. 149 MCP tools (unchanged).
+
+### Fixed
+- The API's rate-limit response (HTTP 429) now carries a `Retry-After` header saying how many seconds until the next request will be accepted.
+- `sfs sync` and other CLI sync commands wait as long as the server asks after a 429, and every request made with the same key waits together instead of retrying after one and two seconds and failing. Sessions held back by the limit are listed as deferred to the next sync, not as failures, and a failure to list remote sessions prints one line instead of a traceback.
+- The daemon stops a sync round when the server is rate limiting and picks up on the next round. Those sessions don't count towards the sync backoff, and its status, health and settings calls are skipped while the limit is in force.
+- A session whose ID belongs to another account is paused after its first failed upload with a plain explanation, instead of being retried twelve times over six hours.
+- The sync size-limit warning names the real reason the limit couldn't be read (rate limited, unreachable, or an HTTP error). It suggests upgrading the server only when the server is too old to report it.
+- The Claude Code, Codex, Gemini CLI, Copilot CLI, Amp and Cline watchers now skip excluded sessions before reading the file. Before, the daemon read and parsed every change to a large excluded session, which could keep it busy for minutes.
+- The Codex watcher no longer fails with a database constraint error when it records an excluded session.
+
 ## [0.34.3] - 2026-12-13
 
 **Project context no longer goes stale quietly.** No migrations. 149 MCP tools (unchanged).
