@@ -34,7 +34,7 @@ COPY deploy/harness/tools/${TOOL}/ /opt/sfs-harness/tool/
 RUN node /opt/sfs-harness/install_tool.mjs
 
 # ---- sessionfs CLI ----
-FROM python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70 AS sfs
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS sfs
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src/sessionfs/ src/sessionfs/
@@ -42,7 +42,7 @@ RUN pip install --no-cache-dir --upgrade "pip>=26.1.2" "setuptools>=80.10" "whee
     && pip install --no-cache-dir .
 
 # ---- runtime ----
-FROM python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70 AS runtime
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS runtime
 ARG TOOL
 
 # git + CA roots only: some installers resolve a local marketplace through
