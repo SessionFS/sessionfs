@@ -96,6 +96,17 @@ def _isolated_credentials(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
 
 
 @pytest.fixture(autouse=True)
+def _reset_sync_rate_limit_pause():
+    """The sync client shares a 429 pause per (server, key) across the
+    process; clear it so one test's rate limit never delays another."""
+    from sessionfs.sync import client as sync_client
+
+    sync_client._rate_limit_until.clear()
+    yield
+    sync_client._rate_limit_until.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_llm_base_url_guard():
     """create_app installs a process-wide SSRF guard into the LLM provider
     module; start every test without it so CLI-side provider tests are not

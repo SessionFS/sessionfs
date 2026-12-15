@@ -39,6 +39,31 @@ logger = logging.getLogger("sfsd")
 
 
 
+def _client_rate_limited(client: Any) -> bool:
+    """True while the sync client is pausing for a server 429."""
+    check = getattr(client, "rate_limit_active", None)
+    if not callable(check):
+        return False
+    try:
+        result = check()
+    except Exception:
+        return False
+    close = getattr(result, "close", None)
+    if not isinstance(result, bool) and callable(close):
+        close()  # a mock's coroutine: not a real answer
+    return result is True
+
+
+def _client_note(client: Any, resp: Any) -> None:
+    """Share a 429 from a side request with the sync client's pause."""
+    note = getattr(client, "note_response", None)
+    if callable(note):
+        try:
+            note(resp)
+        except Exception:
+            pass
+
+
 class DaemonSyncer:
     """Handles background sync of captured sessions to the server."""
 
@@ -110,6 +135,9 @@ class DaemonSyncer:
                     configured=self.config.sync.upload_timeout
                 ),
             )
+            # Never block the daemon loop waiting out a 429: fail the
+            # request and let the next cycle pick the work up.
+            self._sync_client.wait_on_rate_limit = False
         return self._sync_client
 
     def _observe_mode(self) -> str:
@@ -277,9 +305,11 @@ class DaemonSyncer:
         """Push pending sessions to the server."""
         from sessionfs.store.deleted import is_excluded
         from sessionfs.sync.client import (
+            SyncClient,
             SyncConflictError,
             SyncDeletedError,
             SyncError,
+            SyncOwnershipError,
             SyncTooLargeError,
         )
 
@@ -318,6 +348,15 @@ class DaemonSyncer:
             await self._update_watch_status(session_id, "queued", client)
 
         for session_id in due:
+            # A server 429 pauses this key's requests; leave the rest of the
+            # queue pending for the next cycle instead of pushing each one
+            # into the same limit (their backoff counters stay untouched).
+            if _client_rate_limited(client):
+                logger.info(
+                    "Server rate limit in force; leaving remaining uploads for "
+                    "the next cycle"
+                )
+                break
             # tk_714456298d424202 — short-circuit excluded sessions before
             # pack/push. Without this, a single excluded large session
             # retries every cycle, starving the async event loop on
@@ -421,7 +460,35 @@ class DaemonSyncer:
                 self._forget_backoff(session_id)
                 self._record_session_failure(session_id, str(exc))
 
+            except SyncOwnershipError as exc:
+                # The id belongs to another account on the server: retrying
+                # can never succeed, so pause now instead of after 12 tries.
+                from sessionfs.daemon.sync_backoff import now_pair
+
+                await self._update_watch_status(session_id, "failed", client)
+                was_paused = (
+                    session_id in self.backoff.entries
+                    and self.backoff.entries[session_id].paused
+                )
+                self.backoff.pause_now(
+                    session_id,
+                    fingerprints.get(session_id)
+                    or self._content_fingerprint(session_id, session_dir),
+                    str(exc),
+                    now_pair()[1],
+                )
+                if not was_paused:
+                    logger.warning("Sync paused for %s: %s", session_id[:12], exc)
+
             except SyncError as exc:
+                if SyncClient.is_rate_limited_error(exc):
+                    # The server's per-key limit, not this session's fault:
+                    # keep it pending without touching its backoff, and stop
+                    # this cycle (the next one waits out Retry-After).
+                    logger.info(
+                        "Upload of %s deferred: server rate limit", session_id[:12]
+                    )
+                    break
                 # Transient error (429, 5xx, network). Not counted toward the
                 # per-session exclusion threshold (reserved for permanent
                 # errors like 413), but backed off: retried after 1 min, 5 min,
@@ -519,13 +586,17 @@ class DaemonSyncer:
 
     async def _update_watch_status(self, session_id: str, status: str, client) -> None:
         """Update watchlist status on the server (non-critical)."""
+        # Cosmetic: never spend a rate-limited window on it.
+        if _client_rate_limited(client):
+            return
         try:
             import httpx
             async with httpx.AsyncClient(timeout=5) as http:
-                await http.put(
+                resp = await http.put(
                     f"{client.api_url}/api/v1/sync/watch/{session_id}/{status}",
                     headers={"Authorization": f"Bearer {client.api_key}"},
                 )
+                _client_note(client, resp)
         except Exception:
             pass  # Non-critical — status is cosmetic
 
@@ -594,11 +665,18 @@ class DaemonSyncer:
         import httpx
 
         client = self._get_client()
+        # Settings change rarely; skip this poll rather than spend a
+        # rate-limited window that pending uploads are waiting for.
+        if _client_rate_limited(client):
+            return
         async with httpx.AsyncClient(timeout=10) as http:
             resp = await http.get(
                 f"{client.api_url}/api/v1/sync/settings",
                 headers={"Authorization": f"Bearer {client.api_key}"},
             )
+            _client_note(client, resp)
+            if resp.status_code == 429:
+                return
             if resp.status_code == 200:
                 data = resp.json()
                 new_mode = data.get("mode", "off")
@@ -631,7 +709,7 @@ class DaemonSyncer:
                             for w in daemon_status.watchers
                         ]
                     }
-                    await http.put(
+                    health_resp = await http.put(
                         f"{client.api_url}/api/v1/sync/health",
                         headers={
                             "Authorization": f"Bearer {client.api_key}",
@@ -639,8 +717,11 @@ class DaemonSyncer:
                         },
                         json=payload,
                     )
+                    _client_note(client, health_resp)
             except Exception:
                 pass  # fire-and-forget — offline or daemon.json missing
+            if _client_rate_limited(client):
+                return
 
             # Fetch remote watchlist for selective autosync — replace local
             # set entirely so unwatches on other clients propagate.
@@ -650,6 +731,7 @@ class DaemonSyncer:
                         f"{client.api_url}/api/v1/sync/watchlist",
                         headers={"Authorization": f"Bearer {client.api_key}"},
                     )
+                    _client_note(client, wl_resp)
                     if wl_resp.status_code == 200:
                         wl_data = wl_resp.json()
                         # Server returns {"sessions": [{"session_id": ...}, ...]}
@@ -680,10 +762,13 @@ class DaemonSyncer:
                     # refresh succeeds.
                     pass
 
+            if _client_rate_limited(client):
+                return
             resp2 = await http.get(
                 f"{client.api_url}/api/v1/settings/audit-trigger",
                 headers={"Authorization": f"Bearer {client.api_key}"},
             )
+            _client_note(client, resp2)
             if resp2.status_code == 200:
                 self._audit_trigger = resp2.json().get("trigger", "manual")
 

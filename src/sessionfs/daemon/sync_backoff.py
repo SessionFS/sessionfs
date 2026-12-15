@@ -118,6 +118,24 @@ class SyncBackoff:
             entry.paused = True
         return entry
 
+    def pause_now(
+        self, session_id: str, fingerprint: str, error: str, now_wall: float
+    ) -> _Entry:
+        """Pause a session at once after an error retrying can't fix.
+
+        Like any pause it re-arms when the session's content changes, a
+        daemon restart, or ``sfs daemon retry-sync``.
+        """
+        entry = self.entries.get(session_id)
+        if entry is None or entry.fingerprint != fingerprint:
+            entry = _Entry(first_failed_wall=now_wall)
+            self.entries[session_id] = entry
+        entry.failures += 1
+        entry.fingerprint = fingerprint
+        entry.last_error = error[:300]
+        entry.paused = True
+        return entry
+
     def record_success(self, session_id: str) -> None:
         self.entries.pop(session_id, None)
 

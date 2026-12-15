@@ -391,12 +391,13 @@ def test_sync_all_does_not_clear_when_server_unreachable(monkeypatch, tmp_path: 
 
     monkeypatch.setattr(cmd_cloud.asyncio, "run", _run_sync)
 
-    # sync_all should swallow the SyncError as part of its normal
-    # error reporting; what we care about is the on-disk state.
-    try:
+    # sync_all reports the failed listing as one clear line and exits 1
+    # (no traceback); what we care about here is the on-disk state.
+    import typer
+
+    with pytest.raises(typer.Exit) as exited:
         cmd_cloud.sync_all()
-    except (SyncError, SystemExit):
-        pass
+    assert exited.value.exit_code == 1
 
     # The exclusion must STILL be there — server round-trip never
     # succeeded so the clear was correctly deferred.

@@ -135,7 +135,7 @@ externalDatabase:
 
 ### Rate limiting returns 429 unexpectedly
 
-Rate limiting is per API key, not per IP. Check your configured limit:
+Rate limiting is per API key, not per IP. Since v0.34.4 the `429` carries a `Retry-After` header with the seconds until the next request is accepted. `sfs sync` waits that long (every request made with the same key waits together) and lists sessions it couldn't reach as deferred to the next sync, not as failures; the daemon ends that sync round and picks up on the next one. Check your configured limit:
 
 ```yaml
 api:

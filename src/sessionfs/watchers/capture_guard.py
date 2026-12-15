@@ -90,3 +90,55 @@ def should_recapture(
         return False
 
     return True
+
+
+def skip_excluded_before_parse(
+    store: LocalStore,
+    tracked: dict,
+    *,
+    tool: str,
+    native_id: str,
+    native_path: str,
+    mtime: float,
+    size: int,
+) -> bool:
+    """Skip an excluded session before its native file is read.
+
+    The exclusion check in ``should_recapture`` runs after a full parse, so
+    an excluded session that is still being written to (a long, active
+    conversation) was parsed in full on every change, then thrown away.
+    Checking first costs one small JSON read. The native file's mtime and
+    size are recorded so later scans skip it until it changes; the record
+    carries no session link, since an excluded session is not indexed.
+    """
+    from sessionfs.session_id import session_id_from_native
+    from sessionfs.store.deleted import is_excluded
+    from sessionfs.watchers.base import NativeSessionRef
+
+    try:
+        sfs_id = session_id_from_native(native_id)
+        if not is_excluded(sfs_id, base_dir=store.store_dir):
+            return False
+    except Exception as exc:  # pragma: no cover — defensive, fall back to parse
+        logger.warning("Exclusion pre-check failed for %s: %s", native_id, exc)
+        return False
+
+    logger.debug(
+        "Skipping %s session %s: in local exclusion list (deleted.json)",
+        tool,
+        sfs_id,
+    )
+    ref = NativeSessionRef(
+        tool=tool,
+        native_session_id=native_id,
+        native_path=native_path,
+        sfs_session_id=None,
+        last_mtime=mtime,
+        last_size=size,
+    )
+    try:
+        store.upsert_tracked_session(ref)
+    except Exception as exc:  # pragma: no cover — tracking is an optimisation
+        logger.debug("Could not record skipped session %s: %s", sfs_id, exc)
+    tracked[native_id] = ref
+    return True

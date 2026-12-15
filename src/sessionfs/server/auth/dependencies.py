@@ -171,7 +171,11 @@ async def _authenticate_and_build_context(
             client_ip,
             limiter.max_requests,
         )
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": str(limiter.retry_after(key_hash))},
+        )
 
     # Look up key
     result = await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))

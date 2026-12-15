@@ -576,6 +576,19 @@ class CodexWatcher:
     ) -> None:
         logger.info("Capturing Codex session %s (%d bytes)", native_id[:12], size)
         try:
+            from sessionfs.watchers.capture_guard import skip_excluded_before_parse
+
+            if skip_excluded_before_parse(
+                self._store,
+                self._tracked,
+                tool="codex",
+                native_id=native_id,
+                native_path=str(native_path),
+                mtime=mtime,
+                size=size,
+            ):
+                return
+
             codex_session = parse_codex_session(native_path)
 
             # Skip sessionfs_import sessions (injected by resume, not native Codex)

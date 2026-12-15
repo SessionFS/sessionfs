@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 
@@ -34,3 +35,18 @@ class SlidingWindowRateLimiter:
         self._prune(key)
         used = len(self._requests.get(key, []))
         return max(0, self.max_requests - used)
+
+    def retry_after(self, key: str) -> int:
+        """Whole seconds until ``key`` may make another request (at least 1).
+
+        Sent as Retry-After on a 429 so clients wait for the window to
+        free a slot instead of retrying after a fixed short delay.
+        """
+        self._prune(key)
+        timestamps = self._requests.get(key, [])
+        if len(timestamps) < self.max_requests:
+            return 1
+        # The oldest request that must leave the window before one slot frees.
+        oldest = timestamps[len(timestamps) - self.max_requests]
+        wait = oldest + self.window_seconds - time.monotonic()
+        return max(1, math.ceil(wait))

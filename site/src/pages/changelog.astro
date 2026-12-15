@@ -17,6 +17,30 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.4 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.4</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 15, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Sync waits out rate limits and skips excluded sessions</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the API&rsquo;s rate-limit response (HTTP 429) now carries a <span class="font-mono text-accent text-sm">Retry-After</span> header saying how many seconds until the next request will be accepted.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> <span class="font-mono text-accent text-sm">sfs sync</span> and the other CLI sync commands wait as long as the server asks after a 429, and every request made with the same key waits together instead of retrying after one and two seconds and failing. Sessions held back by the limit are listed as deferred to the next sync, not as failures, and a failure to list remote sessions prints one line instead of a traceback.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the daemon stops a sync round when the server is rate limiting and picks up on the next round. Those sessions don&rsquo;t count towards the sync backoff, and its status, health and settings calls are skipped while the limit is in force.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> a session whose ID belongs to another account is paused after its first failed upload with a plain explanation, instead of being retried twelve times over six hours.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the sync size-limit warning names the real reason the limit couldn&rsquo;t be read (rate limited, unreachable, or an HTTP error). It suggests upgrading the server only when the server is too old to report it.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the Claude Code, Codex, Gemini CLI, Copilot CLI, Amp and Cline watchers now skip excluded sessions before reading the file. Before, the daemon read and parsed every change to a large excluded session, which could keep it busy for minutes.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Fixed:</strong> the Codex watcher no longer fails with a database constraint error when it records an excluded session.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13805 backend tests + 2586 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.3 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +48,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.3</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 13, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Project context no longer goes stale quietly</h2>
         <ul class="space-y-2 text-base text-muted">

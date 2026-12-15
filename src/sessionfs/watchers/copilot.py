@@ -128,6 +128,19 @@ class CopilotWatcher:
             )
 
             # Parse first to get message count for the compression guard
+            from sessionfs.watchers.capture_guard import skip_excluded_before_parse
+
+            if skip_excluded_before_parse(
+                self._store,
+                self._tracked,
+                tool="copilot-cli",
+                native_id=native_id,
+                native_path=str(native_path),
+                mtime=mtime,
+                size=size,
+            ):
+                return
+
             copilot_session = parse_copilot_session(native_path)
             sfs_id = session_id_from_native(native_id)
 
