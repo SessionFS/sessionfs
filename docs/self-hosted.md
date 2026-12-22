@@ -1139,6 +1139,21 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1200"
 ```
 
+### Dashboard security headers
+
+The chart's dashboard nginx sends browser security headers on every response: a Content-Security-Policy, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy` and `Strict-Transport-Security`. The default policy lets the dashboard call only its own origin, which is how the chart serves the API (`/api/` is proxied by the dashboard nginx). If your dashboard image was built with `VITE_API_URL` pointing at a separate API host, add that origin to `connectSrc`:
+
+```yaml
+dashboard:
+  securityHeaders:
+    enabled: true
+    connectSrc: ["https://api.example.com"]   # extra origins the browser may call
+    hsts: "max-age=31536000"                  # "" sends no HSTS header
+    contentSecurityPolicy: ""                 # set to replace the whole default policy
+```
+
+Browsers ignore HSTS over plain HTTP. Add `includeSubDomains` to `hsts` only when every subdomain of the host serves HTTPS.
+
 ## GitLab Integration
 
 SessionFS supports GitLab merge request comments (cloud and self-hosted instances).

@@ -14,6 +14,21 @@ data:
       root /usr/share/nginx/html;
       index index.html;
 
+      {{- $sh := .Values.dashboard.securityHeaders | default dict }}
+      {{- if $sh.enabled }}
+
+      # Browser security headers (dashboard.securityHeaders). Locations below
+      # set no add_header of their own, so they all inherit these.
+      add_header Content-Security-Policy {{ include "sessionfs.dashboardCsp" . | quote }} always;
+      add_header X-Frame-Options "DENY" always;
+      add_header X-Content-Type-Options "nosniff" always;
+      add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+      add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()" always;
+      {{- if $sh.hsts }}
+      add_header Strict-Transport-Security {{ $sh.hsts | quote }} always;
+      {{- end }}
+      {{- end }}
+
       location / {
         try_files $uri $uri/ /index.html;
       }

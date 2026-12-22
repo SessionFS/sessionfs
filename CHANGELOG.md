@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.5] - 2026-12-21
+
+**Security patch: dashboard security headers and pinned build actions.** No migrations. 149 MCP tools (unchanged).
+
+### Security
+- The hosted dashboard now sends a strict Content-Security-Policy (scripts only from its own origin, no eval, no framing, API calls only to `api.sessionfs.dev`) plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy` and HSTS.
+- Helm: the chart's dashboard nginx sends the same headers, configured under `dashboard.securityHeaders` (`enabled`, `connectSrc`, `hsts`, `contentSecurityPolicy`). The default policy allows calls only to the dashboard's own origin, which is how the chart serves the API.
+- Every GitHub Action in the public workflows is pinned to a full commit SHA instead of a movable tag.
+- Dashboard build tool vite updated to 8.3.8.
+
+### Changed
+- The hosted dashboard at app.sessionfs.dev can only sign in to and call the hosted API. To use a self-hosted server, use the dashboard that comes with it.
+- The dashboard no longer needs `eval`: form validation runs zod without its compiled-parser probe, and the drawer's animations moved into the stylesheet.
+
 ## [0.34.4] - 2026-12-15
 
 **Sync patch: rate limits, sessions owned by another account, and excluded sessions.** No migrations. 149 MCP tools (unchanged).

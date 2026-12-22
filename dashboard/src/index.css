@@ -264,6 +264,16 @@
   to   { opacity: 1; transform: scale(1); }
 }
 
+/* Drawer slide-in from the right. Kept here rather than injected as a
+   <style> element at runtime so the dashboard's CSP needs no inline styles. */
+@keyframes sfs-drawer-in {
+  from { transform: translateX(100%); }
+  to   { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sfs-drawer-panel { animation: none; }
+}
+
 /* Tab panels: a quiet fade, no travel */
 @keyframes tabFadeIn {
   from { opacity: 0; transform: translateY(2px); }

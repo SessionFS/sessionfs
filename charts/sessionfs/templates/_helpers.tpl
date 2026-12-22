@@ -329,3 +329,19 @@ enterprise
 community
 {{- end -}}
 {{- end -}}
+
+{{/*
+Content-Security-Policy for the dashboard. Keep the directives in step with
+dashboard/vercel.json (the hosted dashboard); only connect-src differs, since
+the hosted dashboard calls https://api.sessionfs.dev and this chart serves the
+API from the dashboard's own origin.
+*/}}
+{{- define "sessionfs.dashboardCsp" -}}
+{{- $h := .Values.dashboard.securityHeaders | default dict -}}
+{{- if $h.contentSecurityPolicy -}}
+{{- $h.contentSecurityPolicy -}}
+{{- else -}}
+{{- $connect := prepend ($h.connectSrc | default list) "'self'" -}}
+default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src {{ join " " $connect }}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+{{- end -}}
+{{- end }}

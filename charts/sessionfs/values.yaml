@@ -586,6 +586,22 @@ dashboard:
   # nginx.ingress.kubernetes.io/proxy-read-timeout in ingress.annotations too
   # if large audits time out at the ingress.
   auditProxyTimeout: "1200s"
+  # Browser security headers on every dashboard response (CSP, frame
+  # blocking, nosniff, Referrer-Policy, Permissions-Policy, HSTS). The default
+  # CSP lets the dashboard talk only to its own origin, which is how this
+  # chart serves the API (/api/ is proxied by the dashboard nginx).
+  securityHeaders:
+    enabled: true
+    # Extra origins the browser may call (CSP connect-src), e.g.
+    # ["https://api.example.com"] when the dashboard image was built with
+    # VITE_API_URL pointing at a separate API host.
+    connectSrc: []
+    # Sent as Strict-Transport-Security. Browsers ignore it over plain HTTP.
+    # Leave out includeSubDomains unless every subdomain of the host is HTTPS.
+    # Set to "" to send no HSTS header.
+    hsts: "max-age=31536000"
+    # Replaces the whole default Content-Security-Policy when set.
+    contentSecurityPolicy: ""
   nodeSelector: {}
   tolerations: []
   affinity: {}

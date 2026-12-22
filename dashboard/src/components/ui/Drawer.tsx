@@ -21,25 +21,6 @@ interface DrawerProps {
   widthClassName?: string;
 }
 
-const KEYFRAME_ID = 'sfs-drawer-keyframes';
-
-function injectKeyframes() {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(KEYFRAME_ID)) return;
-  const style = document.createElement('style');
-  style.id = KEYFRAME_ID;
-  style.textContent = `
-    @keyframes sfs-drawer-in {
-      from { transform: translateX(100%); }
-      to   { transform: translateX(0); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .sfs-drawer-panel { animation: none; }
-    }
-  `;
-  document.head.appendChild(style);
-}
-
 /**
  * Right-side slide-in drawer. Reuses Dialog's focus-trap, Escape, backdrop,
  * and body-scroll-lock patterns. Anchored right, full viewport height,
@@ -69,11 +50,6 @@ export function Drawer({ open, onClose, titleId, children, bare = false, widthCl
         document.body.style.overflow = '';
       };
     }
-  }, [open]);
-
-  // Inject animation keyframes once (idempotent)
-  useEffect(() => {
-    if (open) injectKeyframes();
   }, [open]);
 
   if (!open) return null;

@@ -314,3 +314,80 @@ def test_community_evidence_refuses_a_lookalike_bash():
         assert gate.evidence_command_problem(
             "tests-community", {"command": [exe, ".release/community_tests.sh", sha], "sha": sha}
         ) is not None
+
+
+# --- full reachable history ---------------------------------------------------
+
+
+def test_full_history_flags_private_path_in_older_public_history(tmp_path):
+    """A private path anywhere in the reachable history is refused, even when
+    it predates remote main and so is not an outgoing commit."""
+    repo = _init_repo(tmp_path)
+    _commit(repo, "README.md", "hi\n", "base")
+    leak = _commit(repo, "docs/design/plan.md", "secret\n", "old leak")
+    _git(repo, "rm", "-q", "docs/design/plan.md")
+    _git(repo, "commit", "-q", "-m", "remove")
+    remote = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, "src/a.py", "1\n", "squash")
+    # The outgoing commit alone is clean...
+    assert gate.history_problems(head, remote, repo=repo, private=["docs/design/"]) == []
+    # ...but the full history is not.
+    problems = gate.full_history_problems(head, repo=repo, private=["docs/design/"], allowlist=())
+    assert len(problems) == 1
+    assert leak[:10] in problems[0]
+    assert "docs/design/plan.md" in problems[0]
+
+
+def test_full_history_finds_paths_added_by_a_merge(tmp_path):
+    """A file introduced on a side branch and merged in is still found."""
+    repo = _init_repo(tmp_path)
+    _commit(repo, "README.md", "hi\n", "base")
+    main = _git(repo, "symbolic-ref", "--short", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _commit(repo, ".agents/x.md", "persona\n", "side leak")
+    _git(repo, "checkout", "-q", main)
+    _commit(repo, "src/a.py", "1\n", "main work")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    head = _git(repo, "rev-parse", "HEAD")
+    problems = gate.full_history_problems(head, repo=repo, private=[".agents/"], allowlist=())
+    assert problems and ".agents/x.md" in problems[0]
+
+
+def test_full_history_allowlist_exempts_only_the_legacy_history(tmp_path):
+    repo = _init_repo(tmp_path)
+    _commit(repo, "README.md", "hi\n", "base")
+    _commit(repo, "ee/old.py", "x\n", "legacy leak")
+    _git(repo, "rm", "-q", "ee/old.py")
+    _git(repo, "commit", "-q", "-m", "legacy cleanup")
+    legacy = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, "src/a.py", "1\n", "squash")
+    assert gate.full_history_problems(head, repo=repo, private=["ee/"], allowlist=(legacy,)) == []
+    # A new leak after the legacy commit is still refused.
+    new_leak = _commit(repo, "ee/new.py", "y\n", "new leak")
+    problems = gate.full_history_problems(new_leak, repo=repo, private=["ee/"], allowlist=(legacy,))
+    assert len(problems) == 1 and "ee/new.py" in problems[0] and "ee/old.py" not in problems[0]
+
+
+def test_full_history_ignores_allowlisted_commits_outside_the_history(tmp_path):
+    """An allowlisted sha that is unknown here, or not an ancestor, changes
+    nothing (and must not make git fail)."""
+    repo = _init_repo(tmp_path)
+    _commit(repo, "README.md", "hi\n", "base")
+    head = _commit(repo, "ee/x.py", "x\n", "leak")
+    problems = gate.full_history_problems(head, repo=repo, private=["ee/"], allowlist=("f" * 40,))
+    assert problems and "ee/x.py" in problems[0]
+
+
+def test_legacy_allowlist_is_empty_after_the_history_rewrite():
+    assert gate.LEGACY_HISTORY_ALLOWLIST == ()
+
+
+def test_cmd_check_runs_the_full_history_check(monkeypatch):
+    monkeypatch.setattr(gate, "evidence_problems", lambda sha: [])
+    monkeypatch.setattr(gate, "tree_problems", lambda sha: [])
+    monkeypatch.setattr(gate, "remote_history_problems", lambda *a, **k: [])
+    monkeypatch.setattr(gate, "full_history_problems", lambda sha: ["history: commit abc added private paths"])
+    args = argparse.Namespace(rev="HEAD", sha=None, remote_sha="1" * 40, ref="refs/heads/main")
+    assert gate.cmd_check(args) == 1
+    monkeypatch.setattr(gate, "full_history_problems", lambda sha: [])
+    assert gate.cmd_check(args) == 0

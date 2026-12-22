@@ -17,6 +17,27 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.5 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.5</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 21, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Dashboard security headers</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> the hosted dashboard now sends a strict Content-Security-Policy (scripts only from its own origin, no eval, no framing, API calls only to <span class="font-mono text-accent text-sm">api.sessionfs.dev</span>) plus the other browser security headers, including HSTS.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> Helm: the chart&rsquo;s dashboard nginx sends the same headers, configured under <span class="font-mono text-accent text-sm">dashboard.securityHeaders</span>. The default policy allows calls only to the dashboard&rsquo;s own origin.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> every GitHub Action in the public workflows is pinned to a full commit SHA, and the dashboard build tool vite is updated to 8.3.8.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Changed:</strong> the hosted dashboard at app.sessionfs.dev only signs in to the hosted API. To use a self-hosted server, use the dashboard that comes with it.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13816 backend tests + 2586 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.4 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +45,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.4</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 15, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Sync waits out rate limits and skips excluded sessions</h2>
         <ul class="space-y-2 text-base text-muted">
