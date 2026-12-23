@@ -28,7 +28,9 @@ Anyone who can see a project can read it and add to it. Changing it is limited t
 |---|---|---|---|
 | Project owner | Yes | Yes | Yes |
 | Member of the project's organization (any role) | Yes | Yes | Yes |
-| Anyone else who synced a session from the same repository | Yes | Yes | No |
+| Anyone else with a session linked to the project (for example a former member) | Yes | Yes | No |
+
+A session is linked to a project only when the person who pushed it was the owner or an org member at the time. Pushing a session that merely names the project's repository grants nothing (since v0.34.6).
 
 What people in the last row add waits for the owner or an org member:
 

@@ -206,7 +206,7 @@ async def test_paused_loop_offers_raise_limit_only_to_editors_on_a_limit(
             id=_id("ses"), user_id=me.id, title="synced from the same repo",
             tags="[]", source_tool="claude-code", blob_key="x", blob_size_bytes=0,
             etag="x", git_remote_normalized=other.git_remote_normalized,
-            created_at=NOW, updated_at=NOW, uploaded_at=NOW,
+            project_id=other.id, created_at=NOW, updated_at=NOW, uploaded_at=NOW,
         )
     )
     await db_session.commit()

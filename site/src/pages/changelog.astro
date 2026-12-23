@@ -17,6 +17,26 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.6 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.6</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 23, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Project access and SSO secret references</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> a session gives read access to a project only once it is linked to that project, which happens only when the person who pushed it was the owner or an organization member. A session that merely names the project&rsquo;s repository no longer counts.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> an SSO provider&rsquo;s <span class="font-mono text-accent text-sm">env:</span> client secret reference may only name its own org&rsquo;s <span class="font-mono text-accent text-sm">SFS_OIDC_CLIENT_SECRET_&lt;ORG&gt;</span> variable, or one the operator lists in <span class="font-mono text-accent text-sm">SFS_OIDC_SECRET_ENV_ALLOWLIST</span>. Checked on save and at every sign-in.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Changed:</strong> the hosted dashboard&rsquo;s sign-in and sign-up forms no longer show a Server URL field.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13827 backend tests + 2588 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.5 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +44,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.5</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 21, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Dashboard security headers</h2>
         <ul class="space-y-2 text-base text-muted">

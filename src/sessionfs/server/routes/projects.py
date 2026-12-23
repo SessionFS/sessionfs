@@ -236,50 +236,6 @@ class MergeResponse(BaseModel):
     blocking_reason: str | None = None
 
 
-async def _check_repo_access(db: AsyncSession, user_id: str, git_remote: str) -> bool:
-    """Check if user has sessions in this repo (grants read/write access).
-
-    P2 (§3.3 B6): resolve the project for this remote first, then
-    check by project_id OR remote-match through project_repos.
-    After multi-repo, a user with sessions on non-primary repos or
-    legacy sessions with NULL project_id should still have access.
-    """
-    from sqlalchemy import or_
-
-    from sessionfs.server.services.project_resolver import (
-        resolve_project_by_remote,
-    )
-    project = await resolve_project_by_remote(db, git_remote)
-    if project is None:
-        return False
-    predicates = [Session.project_id == project.id]
-    # A project whose legacy column is NULL (repo-reclaimed, or nulled
-    # by migration 073 after losing a conflict) must never add the
-    # remote equality: `== None` renders IS NULL and would match every
-    # session with a NULL remote.
-    if project.git_remote_normalized is not None:
-        predicates.append(
-            Session.git_remote_normalized == project.git_remote_normalized
-        )
-    predicates.append(
-        Session.git_remote_normalized.in_(
-            select(ProjectRepo.git_remote_normalized).where(
-                ProjectRepo.project_id == project.id,
-            )
-        )
-    )
-    stmt = (
-        select(Session.id)
-        .where(
-            Session.user_id == user_id,
-            or_(*predicates),
-        )
-        .limit(1)
-    )
-    result = await db.execute(stmt)
-    return result.scalar_one_or_none() is not None
-
-
 def _can_delete_project(project: Project, user: User) -> bool:
     """The delete_project rule: the project owner or a platform admin."""
     return project.owner_id == user.id or user.tier == "admin"

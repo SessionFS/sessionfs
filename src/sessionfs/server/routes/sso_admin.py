@@ -38,6 +38,11 @@ from sessionfs.server.db.models import (
 )
 from sessionfs.server.services import domain_verification
 from sessionfs.server.services.oidc_fetch import SsrfError, oidc_fetch_json
+from sessionfs.server.services.oidc_secret_ref import (
+    ENV_REF_RULE,
+    env_ref_allowed,
+    org_env_ref_rule,
+)
 from sessionfs.server.services.sso_domains import FREE_EMAIL_DENYLIST
 
 logger = logging.getLogger("sessionfs.api")
@@ -125,6 +130,8 @@ class CreateProviderRequest(BaseModel):
                 f"{', '.join(_ALLOWED_SECRET_REF_PREFIXES)}. "
                 "Never send a plaintext secret."
             )
+        if not env_ref_allowed(v):
+            raise ValueError(ENV_REF_RULE)
         return v
 
 
@@ -184,6 +191,8 @@ class UpdateProviderRequest(BaseModel):
                 f"{', '.join(_ALLOWED_SECRET_REF_PREFIXES)}. "
                 "Never send a plaintext secret."
             )
+        if not env_ref_allowed(v):
+            raise ValueError(ENV_REF_RULE)
         return v
 
 
@@ -452,6 +461,8 @@ async def create_provider(
     await _require_oidc_sso(db, org_id, user)
     org = await _org_or_404(db, org_id)
     role = await _require_owner_or_admin(db, user, org_id)
+    if not env_ref_allowed(body.client_secret_ref, org_id):
+        raise HTTPException(422, org_env_ref_rule(org_id))
 
     # One OIDC provider per org — the API is singular (no provider id in
     # GET/PATCH/DELETE paths).  Creating a second is rejected.
@@ -587,6 +598,8 @@ async def update_provider(
     if body.client_id is not None:
         idp.client_id = body.client_id
     if body.client_secret_ref is not None:
+        if not env_ref_allowed(body.client_secret_ref, org_id):
+            raise HTTPException(422, org_env_ref_rule(org_id))
         idp.client_secret_ref = body.client_secret_ref
         await _emit_audit(
             db,

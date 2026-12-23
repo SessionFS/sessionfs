@@ -19,7 +19,7 @@ name: Works-in Harness Images
 #   or is on main (manual-<date>-<sha>); anything else (a PR head, a
 #   branch) is built and verified but never gets a credential.
 #
-# The publish job can mint the deployer OIDC token for its whole duration,
+# The publish job can mint the harness-publisher token for its whole duration,
 # so the ref restriction above is the real control: only commits that are
 # released or on main ever run in a job holding id-token: write.
 #

@@ -37,6 +37,13 @@ from sessionfs.server.db.models import (
 # ---------------------------------------------------------------------------
 
 
+
+@pytest.fixture(autouse=True)
+def _fixture_secret_names_allowed(monkeypatch):
+    """The fixtures' client secret variables aren't bound to the random test
+    org ids, so the operator allowlist admits them (v0.34.6 org binding)."""
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET,SFS_OIDC_CLIENT_SECRET_SECRET,SFS_OIDC_CLIENT_SECRET_S1,SFS_OIDC_CLIENT_SECRET_S2,SFS_OIDC_CLIENT_SECRET_X,SFS_OIDC_CLIENT_SECRET_OWNER_SECRET,SFS_OIDC_CLIENT_SECRET_MY_OIDC_SECRET")
+
 async def _make_user(
     db: AsyncSession, name: str = "alice"
 ) -> tuple[User, str]:
@@ -204,7 +211,7 @@ async def test_create_provider_validates_discovery(
                 "display_name": "Bad IdP",
                 "issuer": "https://10.0.0.1",
                 "client_id": "client-123",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -234,7 +241,7 @@ async def test_create_provider_unreachable_issuer(
                 "display_name": "Unreachable",
                 "issuer": "https://unreachable.example.com",
                 "client_id": "client-123",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -294,7 +301,7 @@ async def test_patch_provider_updates_fields(
                 "display_name": "Acme Okta",
                 "issuer": "https://acme.okta.com",
                 "client_id": "client-123",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -331,7 +338,7 @@ async def test_create_second_provider_409(
                 "display_name": "First IdP",
                 "issuer": "https://first.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "env:S1",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_S1",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -345,7 +352,7 @@ async def test_create_second_provider_409(
                 "display_name": "Second IdP",
                 "issuer": "https://second.example.com",
                 "client_id": "c2",
-                "client_secret_ref": "env:S2",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_S2",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -371,7 +378,7 @@ async def test_delete_provider(
                 "display_name": "Acme Okta",
                 "issuer": "https://acme.okta.com",
                 "client_id": "client-123",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -651,7 +658,7 @@ async def test_owner_allowed(
                 "display_name": "Owner's IdP",
                 "issuer": "https://owner.example.com",
                 "client_id": "client-owner",
-                "client_secret_ref": "env:OWNER_SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_OWNER_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -711,7 +718,7 @@ async def test_patch_rejects_plaintext_secret_ref(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -743,11 +750,99 @@ async def test_env_ref_allowed(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "env:MY_OIDC_SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_MY_OIDC_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "env:SFS_GITHUB_APP_PRIVATE_KEY",
+        "env:SFS_VERIFICATION_SECRET",
+        "env:SFS_DATABASE_URL",
+        "env:DATABASE_URL",
+        "env:HOME",
+        "env:SFS_OIDC_CLIENT_SECRET_",
+        "env:sfs_oidc_client_secret_okta",
+    ],
+)
+async def test_env_ref_naming_a_server_secret_is_refused(
+    client: AsyncClient, db_session: AsyncSession, ref: str
+) -> None:
+    """An org admin can't point the client secret at the server's own env."""
+    admin, admin_key = await _make_user(db_session, "admin")
+    org = await _make_org(db_session, admin)
+
+    with patch(
+        "sessionfs.server.routes.sso_admin.oidc_fetch_json",
+        new=AsyncMock(side_effect=_mock_oidc_fetch_json),
+    ):
+        resp = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider",
+            headers=_hdrs(admin_key),
+            json={
+                "display_name": "Test",
+                "issuer": "https://test.example.com",
+                "client_id": "c1",
+                "client_secret_ref": ref,
+                "allowed_scopes": ["openid"],
+            },
+        )
+    assert resp.status_code == 422, resp.text
+    assert "SFS_OIDC_CLIENT_SECRET_" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_env_ref_operator_allowlist(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator can allow an existing variable name explicitly."""
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "OKTA_SMOKE_SECRET, OTHER")
+    admin, admin_key = await _make_user(db_session, "admin")
+    org = await _make_org(db_session, admin)
+
+    with patch(
+        "sessionfs.server.routes.sso_admin.oidc_fetch_json",
+        new=AsyncMock(side_effect=_mock_oidc_fetch_json),
+    ):
+        resp = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider",
+            headers=_hdrs(admin_key),
+            json={
+                "display_name": "Test",
+                "issuer": "https://test.example.com",
+                "client_id": "c1",
+                "client_secret_ref": "env:OKTA_SMOKE_SECRET",
+                "allowed_scopes": ["openid"],
+            },
+        )
+    assert resp.status_code == 200, resp.text
+
+
+def test_resolve_refuses_a_stored_disallowed_env_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ref saved before the rule existed is refused at login, without
+    naming the variable or reading its value."""
+    from fastapi import HTTPException
+
+    from sessionfs.server.routes.auth_sso import _resolve_client_secret
+
+    monkeypatch.setenv("SFS_VERIFICATION_SECRET", "do-not-send")
+    with pytest.raises(HTTPException) as exc:
+        _resolve_client_secret("env:SFS_VERIFICATION_SECRET")
+    assert "SFS_VERIFICATION_SECRET" not in str(exc.value.detail)
+    assert "do-not-send" not in str(exc.value.detail)
+
+    monkeypatch.delenv("SFS_OIDC_CLIENT_SECRET_MISSING", raising=False)
+    with pytest.raises(HTTPException) as exc:
+        _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_MISSING")
+    assert "MISSING" not in str(exc.value.detail)
+
+    monkeypatch.setenv("SFS_OIDC_CLIENT_SECRET_OKTA", "idp-secret")
+    assert _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_OKTA") == "idp-secret"
 
 
 @pytest.mark.asyncio
@@ -846,3 +941,55 @@ async def test_resolve_txt_fails_closed_on_dns_error():
     with patch("dns.asyncresolver.resolve", side_effect=_boom):
         out = await mod._resolve_txt("nope.invalid")
     assert out == []
+
+
+@pytest.mark.asyncio
+async def test_env_ref_bound_to_the_calling_org(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a shared server one org's admin can't name another org's secret."""
+    from sessionfs.server.services.oidc_secret_ref import org_env_token
+
+    monkeypatch.delenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", raising=False)
+    admin, admin_key = await _make_user(db_session, "admin")
+    org = await _make_org(db_session, admin)
+    own = f"env:SFS_OIDC_CLIENT_SECRET_{org_env_token(org.id)}_OKTA"
+    foreign = "env:SFS_OIDC_CLIENT_SECRET_ORG_0123456789ABCDEF"
+
+    def body(ref: str) -> dict:
+        return {
+            "display_name": "Test",
+            "issuer": "https://test.example.com",
+            "client_id": "c1",
+            "client_secret_ref": ref,
+            "allowed_scopes": ["openid"],
+        }
+
+    with patch(
+        "sessionfs.server.routes.sso_admin.oidc_fetch_json",
+        new=AsyncMock(side_effect=_mock_oidc_fetch_json),
+    ):
+        bad = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider", headers=_hdrs(admin_key), json=body(foreign)
+        )
+        assert bad.status_code == 422, bad.text
+        assert org_env_token(org.id) in bad.text
+        ok = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider", headers=_hdrs(admin_key), json=body(own)
+        )
+        assert ok.status_code == 200, ok.text
+
+
+def test_resolve_binds_env_ref_to_the_provider_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    from sessionfs.server.routes.auth_sso import _resolve_client_secret
+
+    monkeypatch.delenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", raising=False)
+    monkeypatch.setenv("SFS_OIDC_CLIENT_SECRET_ORG_AAAA", "a-secret")
+    assert _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_ORG_AAAA", "org_aaaa") == "a-secret"
+    with pytest.raises(HTTPException):
+        _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_ORG_AAAA", "org_bbbb")
+    # A prefix of another org's token is not that org's token.
+    with pytest.raises(HTTPException):
+        _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_ORG_AAAA", "org_aaa")

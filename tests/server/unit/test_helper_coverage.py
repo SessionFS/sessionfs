@@ -803,7 +803,7 @@ async def test_get_ticket_masks_emails_without_read_standing(db_session, test_us
 
     # A captured-session-only reader (no read standing) sees the masked address.
     stranger = await _make_user(db_session, email="stranger@example.com")
-    await _make_session(db_session, stranger, project_id=None, remote="github.com/acme/repo")
+    await _make_session(db_session, stranger, project_id=project.id, remote="github.com/acme/repo")
     assert await user_can_access_project(db_session, stranger.id, project) is True
     assert await user_has_read_standing(db_session, stranger.id, project) is False
 
@@ -1171,10 +1171,12 @@ async def test_project_session_clause_matches_legacy_null_project_id_session(db_
     assert matching.id in rows
     assert other.id not in rows
 
-    # A captured-session-only reader is admitted via the remote fallback.
+    # The clause still matches legacy sessions, but access never comes from
+    # a remote match alone (v0.34.6): a stranger's unlinked session on the
+    # same remote grants nothing.
     stranger = await _make_user(db_session, email="stranger@example.com")
     await _make_session(db_session, stranger, project_id=None, remote="github.com/acme/repo")
-    assert await user_can_access_project(db_session, stranger.id, project) is True
+    assert await user_can_access_project(db_session, stranger.id, project) is False
 
 
 @pytest.mark.asyncio
@@ -1488,7 +1490,7 @@ async def test_list_and_get_ticket_mask_assignee_email_without_read_standing(
 
     stranger = await _make_user(db_session, email="reader@example.com")
     await _make_session(
-        db_session, stranger, project_id=None, remote="github.com/acme/assignee"
+        db_session, stranger, project_id=project.id, remote="github.com/acme/assignee"
     )
     assert await user_can_access_project(db_session, stranger.id, project) is True
     assert await user_has_read_standing(db_session, stranger.id, project) is False

@@ -93,6 +93,15 @@ class TestSsoJitOnPostgres:
     _make_id_token = _sso.TestSsoLoginFlow._make_id_token
     test_jit_provision_new_user = _sso.TestSsoLoginFlow.test_jit_provision_new_user
 
+    @pytest.fixture(autouse=True)
+    def _fixture_secret_names_allowed(self, monkeypatch):
+        # The borrowed SSO test's secret variable isn't bound to its random
+        # org id; test_sso_login.py allowlists it the same way.
+        monkeypatch.setenv(
+            "SFS_OIDC_SECRET_ENV_ALLOWLIST",
+            "SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET",
+        )
+
 
 async def test_create_org_without_stripe_on_postgres(
     client: AsyncClient, db_session: AsyncSession

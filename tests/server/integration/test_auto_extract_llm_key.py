@@ -43,8 +43,8 @@ def wired(monkeypatch, db_session):
     async def fake_resolve(db, remote):
         return SimpleNamespace(id="proj_x", auto_narrative=True)
 
-    async def no_restrict(db, project):
-        return False
+    async def has_standing(db, user_id, project):
+        return True
 
     async def noop_extract(*a, **k):
         return None
@@ -59,7 +59,7 @@ def wired(monkeypatch, db_session):
 
     monkeypatch.setattr(engine, "get_db", fake_get_db)
     monkeypatch.setattr(pr, "resolve_project_by_remote", fake_resolve)
-    monkeypatch.setattr(pa, "project_restricts_visibility", no_restrict)
+    monkeypatch.setattr(pa, "user_has_read_standing", has_standing)
     monkeypatch.setattr(kn, "extract_knowledge_entries", noop_extract)
     monkeypatch.setattr(kn, "extract_knowledge_with_llm", capture)
     return calls
@@ -125,3 +125,22 @@ async def test_saved_endpoint_passes_guard_and_is_used(
     assert len(wired) == 1
     assert wired[0]["base_url"] == "https://llm.example.com/v1"
     assert wired[0]["api_key"] == "sk-saved"
+
+
+@pytest.mark.asyncio
+async def test_pusher_without_standing_adds_no_knowledge(
+    wired, db_session, test_user, monkeypatch
+):
+    """A session that only names the project's remote doesn't feed its
+    knowledge base (v0.34.6)."""
+    import sessionfs.server.auth.project_access as pa
+
+    async def no_standing(db, user_id, project):
+        return False
+
+    monkeypatch.setattr(pa, "user_has_read_standing", no_standing)
+    await _judge(db_session, test_user.id, None)
+    await sessions_mod._auto_extract_knowledge(
+        "ses_x", _archive(), "github.com/a/b", test_user.id
+    )
+    assert wired == []

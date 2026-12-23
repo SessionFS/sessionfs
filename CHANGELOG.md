@@ -5,7 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.34.5] - 2026-12-21
+## [0.34.6] - 2026-12-23
+
+**Security patch: project access and SSO client secret references.** No migrations. 149 MCP tools (unchanged).
+
+### Security
+- A session now gives its owner read access to a project only once it is linked to that project. A session is linked only when the person who pushed it was the project's owner or a member of its organization at the time. Before, any session whose workspace named one of the project's repositories counted, so anyone could read a project (and add notes and tickets to it) by pushing a session that named its repository. Owners, organization members and project-group grants are unchanged. Knowledge is also extracted from a pushed session only when its owner has standing in the project.
+- An SSO provider's `env:` client secret reference may only name its own org's variable, `SFS_OIDC_CLIENT_SECRET_<ORG>` or `SFS_OIDC_CLIENT_SECRET_<ORG>_<NAME>` (`<ORG>` is the org id in capitals, other characters as `_`), or one the operator lists in the new `SFS_OIDC_SECRET_ENV_ALLOWLIST`. One org's admin can't name another org's secret either. The server sends the resolved value to the provider's token endpoint, so a reference that could name any variable let an organization admin send the server's own configuration to a host they chose. The rule is checked when a provider is saved and again at every sign-in, and the error messages no longer name the variable.
+
+### Changed
+- The hosted dashboard's sign-in and sign-up forms no longer show a Server URL field; app.sessionfs.dev only connects to the hosted API.
+
+
 
 **Security patch: dashboard security headers and pinned build actions.** No migrations. 149 MCP tools (unchanged).
 

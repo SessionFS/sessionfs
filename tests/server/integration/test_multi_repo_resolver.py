@@ -386,9 +386,9 @@ async def test_link_repo_duplicate_check_in_create(db_session):
 
 
 @pytest.mark.asyncio
-async def test_accessible_project_ids_includes_both_paths(db_session):
-    """B2: _accessible_project_ids covers both project_id-based AND
-    legacy-remote-based sessions."""
+async def test_accessible_project_ids_needs_a_linked_session(db_session):
+    """_accessible_project_ids admits a project through a linked session,
+    never through a session that only names its remote (v0.34.6)."""
     owner_id = _gen_id("u_")
     user_id = _gen_id("u_")
     project_a_id = _gen_id("proj_")
@@ -441,6 +441,5 @@ async def test_accessible_project_ids_includes_both_paths(db_session):
     )
     accessible = await _accessible_project_ids(db_session, user_id)
 
-    # Both paths should resolve.
-    assert project_a_id in accessible  # modern: session.project_id
-    assert project_b_id in accessible  # legacy: remote-based join
+    assert project_a_id in accessible  # linked: session.project_id
+    assert project_b_id not in accessible  # a remote match alone grants nothing

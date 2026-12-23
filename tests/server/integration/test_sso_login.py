@@ -48,6 +48,13 @@ from sessionfs.server.services.oidc_fetch import (
 # RSA key generation for test JWTs
 # ---------------------------------------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _fixture_secret_names_allowed(monkeypatch):
+    """The fixtures' client secret variables aren't bound to the random test
+    org ids, so the operator allowlist admits them (v0.34.6 org binding)."""
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET,SFS_OIDC_CLIENT_SECRET_SECRET,SFS_OIDC_CLIENT_SECRET_S1,SFS_OIDC_CLIENT_SECRET_S2,SFS_OIDC_CLIENT_SECRET_X,SFS_OIDC_CLIENT_SECRET_OWNER_SECRET,SFS_OIDC_CLIENT_SECRET_MY_OIDC_SECRET")
+
 def _generate_test_rsa_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -111,7 +118,7 @@ async def idp(db_session: AsyncSession, org: Organization) -> OrgIdentityProvide
         display_name="Test Okta",
         issuer="https://example.okta.com",
         client_id="test-client-id",
-        client_secret_ref="env:TEST_OIDC_CLIENT_SECRET",
+        client_secret_ref="env:SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET",
         allowed_scopes='["openid","email","profile"]',
         enabled=True,
     )
@@ -739,7 +746,7 @@ class TestSsoLoginFlow:
             ],
         ):
             # Set env for client secret resolution
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -918,7 +925,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1013,7 +1020,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1087,7 +1094,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1158,7 +1165,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1263,7 +1270,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1354,7 +1361,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1435,7 +1442,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1520,7 +1527,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1606,7 +1613,7 @@ class TestSsoLoginFlow:
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             ],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state,
                     "nonce": nonce,
@@ -1864,7 +1871,7 @@ class TestSsoStart:
             "sessionfs.server.services.oidc_fetch.socket.getaddrinfo",
             return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state, "nonce": nonce,
                     "code_verifier": code_verifier, "org_idp_id": idp.id,
@@ -1944,7 +1951,7 @@ class TestSsoStart:
             "sessionfs.server.services.oidc_fetch.socket.getaddrinfo",
             return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))],
         ):
-            with mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}):
+            with mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}):
                 cookie_value = json.dumps({
                     "state": state, "nonce": nonce,
                     "code_verifier": code_verifier, "org_idp_id": idp.id,
@@ -2067,7 +2074,7 @@ class TestBrowserLoginFlow:
         with mock.patch(
             "sessionfs.server.services.oidc_fetch.socket.getaddrinfo",
             return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))],
-        ), mock.patch.dict("os.environ", {"TEST_OIDC_CLIENT_SECRET": "test-secret"}), \
+        ), mock.patch.dict("os.environ", {"SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET": "test-secret"}), \
                 mock.patch(
                     "sessionfs.server.routes.auth_sso._DASHBOARD_URL",
                     "https://app.example.test",

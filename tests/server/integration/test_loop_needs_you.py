@@ -389,6 +389,7 @@ async def test_needs_you_editor_true_reader_false(
             blob_size_bytes=0,
             etag="x",
             git_remote_normalized=project.git_remote_normalized,
+            project_id=project.id,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
             uploaded_at=datetime.now(timezone.utc),

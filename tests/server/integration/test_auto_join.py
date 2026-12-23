@@ -34,6 +34,13 @@ from sessionfs.server.db.models import (
 from sessionfs.server.services.auto_join import maybe_auto_join
 
 
+
+@pytest.fixture(autouse=True)
+def _fixture_secret_names_allowed(monkeypatch):
+    """The fixtures' client secret variables aren't bound to the random test
+    org ids, so the operator allowlist admits them (v0.34.6 org binding)."""
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET,SFS_OIDC_CLIENT_SECRET_SECRET,SFS_OIDC_CLIENT_SECRET_S1,SFS_OIDC_CLIENT_SECRET_S2,SFS_OIDC_CLIENT_SECRET_X,SFS_OIDC_CLIENT_SECRET_OWNER_SECRET,SFS_OIDC_CLIENT_SECRET_MY_OIDC_SECRET")
+
 async def _make_user(db: AsyncSession, email: str, verified: bool = True) -> User:
     user = User(
         id=str(uuid.uuid4()),
@@ -605,7 +612,7 @@ async def test_auto_join_skips_users_with_an_sso_identity_for_the_org(
         display_name="Okta",
         issuer="https://corp.okta.com",
         client_id="cid",
-        client_secret_ref="env:X",
+        client_secret_ref="env:SFS_OIDC_CLIENT_SECRET_X",
         allowed_scopes='["openid","email","profile"]',
         enabled=True,
     )

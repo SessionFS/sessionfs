@@ -114,6 +114,9 @@ export default function SsoTab({ orgId, canEdit, isOwner }: SsoTabProps) {
   const { addToast } = useToast();
 
   /* ── provider state ── */
+  // An env: secret reference must name this org's own variable
+  // (services/oidc_secret_ref.py on the server).
+  const secretVar = `SFS_OIDC_CLIENT_SECRET_${orgId.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
   const provider = useSsoProvider(orgId);
   const createProvider = useCreateProvider(orgId);
   const updateProvider = useUpdateProvider(orgId);
@@ -327,10 +330,10 @@ export default function SsoTab({ orgId, canEdit, isOwner }: SsoTabProps) {
                 name="client_secret_ref"
                 required
                 disabled={!canEdit || createProvider.isPending}
-                placeholder="env:MY_OIDC_CLIENT_SECRET"
+                placeholder={`env:${secretVar}_OKTA`}
               />
               <span className="text-xs text-text-tertiary" data-testid="secret-ref-hint">
-                A reference like <code className="text-xs bg-surface px-1 rounded">env:VAR</code> — NOT the secret value itself
+                A reference like <code className="text-xs bg-surface px-1 rounded">env:{secretVar}</code> (optionally followed by _ and a name) — NOT the secret value itself
               </span>
             </div>
             <Input
@@ -400,10 +403,10 @@ export default function SsoTab({ orgId, canEdit, isOwner }: SsoTabProps) {
                       name="client_secret_ref"
                       defaultValue={providerData.client_secret_ref}
                       disabled={updateProvider.isPending}
-                      placeholder="env:MY_OIDC_CLIENT_SECRET"
+                      placeholder={`env:${secretVar}_OKTA`}
                     />
                     <span className="text-xs text-text-tertiary">
-                      A reference like <code className="text-xs bg-surface px-1 rounded">env:VAR</code> — NOT the secret value itself
+                      A reference like <code className="text-xs bg-surface px-1 rounded">env:{secretVar}</code> (optionally followed by _ and a name) — NOT the secret value itself
                     </span>
                   </div>
                   <Input

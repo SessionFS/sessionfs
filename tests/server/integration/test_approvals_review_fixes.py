@@ -81,6 +81,7 @@ async def _captured_reader(db: AsyncSession, project: Project):
             blob_size_bytes=0,
             etag="x",
             git_remote_normalized=project.git_remote_normalized,
+            project_id=project.id,
             created_at=_now(),
             updated_at=_now(),
             uploaded_at=_now(),

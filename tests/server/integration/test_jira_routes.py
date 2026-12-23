@@ -4582,6 +4582,7 @@ async def test_non_member_with_captured_session_cannot_use_org_jira(
         updated_at=now,
         uploaded_at=now,
         git_remote_normalized=project.git_remote_normalized,
+        project_id=project.id,
     ))
     await db_session.commit()
 

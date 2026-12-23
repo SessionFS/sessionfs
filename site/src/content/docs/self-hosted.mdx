@@ -382,7 +382,7 @@ Database migrations run automatically as a Helm pre-upgrade hook.
 
 **Upgrading to v0.25.0** runs migrations 094 (helper actions) and 095 (helper settings and the token-usage ledger); both are additive. Also:
 
-- **Project editing is limited to the owner and org members.** People who only synced a session from a project's repository can still read it and add knowledge entries, tickets, comments and agent runs, but changing the project returns `403 project_edit_forbidden`. See [Project Context](/project-context/).
+- **Project editing is limited to the owner and org members.** People outside the org who can read a project (since v0.34.6, only through a session linked to it) can add knowledge entries, tickets, comments and agent runs, but changing the project returns `403 project_edit_forbidden`. See [Project Context](/project-context/).
 - **Review collaborator contributions.** Tickets and knowledge notes created by people outside your org now wait for an owner or org member to approve or promote them, and work queues with auto-adopt skip open tickets from non-members until they are approved.
 
 **Upgrading to v0.26.0** runs migrations 096–100 (project groups, custom Jira templates, group context, Confluence, and two-way Jira sync); all are additive. Also:
@@ -425,6 +425,11 @@ Database migrations run automatically as a Helm pre-upgrade hook.
 **Upgrading to v0.34.3** runs no migrations and needs no new settings. Compiles, including the scheduled compile sweep, now also fold in confident knowledge notes, so projects whose only waiting work is notes start refreshing again.
 
 **Upgrading to v0.34.4** runs no migrations and needs no new settings. Rate-limited responses (`429`) now carry `Retry-After`, which v0.34.4 clients honour instead of failing the sync; update the CLI and daemon on your developers' machines to get the sync fixes.
+
+**Upgrading to v0.34.6** runs no migrations. Two security changes may need action:
+
+- **SSO client secrets.** An `env:` client secret reference must now name the org's own variable: `SFS_OIDC_CLIENT_SECRET_<ORG>` or `SFS_OIDC_CLIENT_SECRET_<ORG>_<NAME>`, where `<ORG>` is the org id in capitals with other characters as `_` (`org_ab12` → `ORG_AB12`). The SSO settings page shows the exact name. If a provider uses another name, either rename the variable and update the provider, or list the existing name in `SFS_OIDC_SECRET_ENV_ALLOWLIST` (comma separated) before upgrading; otherwise sign-in through that provider fails until you do.
+- **Project read access.** People outside a project's organization no longer get read access just because they pushed a session from the same repository. To share a project with them, add them to the organization.
 
 **Upgrading to v0.34.5** runs no migrations. The chart's dashboard now sends a Content-Security-Policy and other browser security headers (see [Dashboard security headers](#dashboard-security-headers)). The default policy lets the dashboard call only its own origin, which is how the chart serves the API. If your dashboard image was built with `VITE_API_URL` pointing at a separate API host, add that origin to `dashboard.securityHeaders.connectSrc` before upgrading, or the dashboard's API calls will be blocked. The hosted dashboard at app.sessionfs.dev can no longer connect to a self-hosted server; use the dashboard that comes with your deployment.
 

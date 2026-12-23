@@ -6,6 +6,7 @@ import { loginSchema, signupSchema, fieldErrorsFromZod, type FieldErrors } from 
 import Wordmark from '../components/Wordmark';
 import { Card, Button, Input } from '../components/ui';
 import { errorMessage } from '../utils/errorMessage';
+import { isHostedDashboard, resolveApiBaseUrl } from './apiBase';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -14,20 +15,8 @@ export default function LoginPage() {
   const [mode, setMode] = useState<'login' | 'signup'>(
     searchParams.get('mode') === 'signup' ? 'signup' : 'login',
   );
-  const [baseUrl, setBaseUrl] = useState(() => {
-    // 1. Build-time env var wins
-    if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
-    // 2. Local dev
-    if (window.location.hostname === 'localhost') return 'http://localhost:8000';
-    // 3. Production: app.<domain> → api.<domain> so signup never POSTs
-    //    to the static dashboard host (which returns 405)
-    const host = window.location.hostname;
-    if (host.startsWith('app.')) {
-      return `${window.location.protocol}//api.${host.slice(4)}`;
-    }
-    // 4. Last resort — same origin (kept for self-hosted single-host deploys)
-    return window.location.origin;
-  });
+  const hosted = isHostedDashboard();
+  const [baseUrl, setBaseUrl] = useState(resolveApiBaseUrl);
   const [apiKey, setApiKey] = useState('');
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
@@ -189,16 +178,18 @@ export default function LoginPage() {
 
         {mode === 'login' ? (
           <form onSubmit={handleLogin}>
-            <div className="mb-4">
-              <Input
-                type="url"
-                value={baseUrl}
-                onChange={(e) => { setBaseUrl(e.target.value); clearFieldError('baseUrl'); }}
-                onBlur={() => validateLoginField('baseUrl')}
-                title="Server URL"
-                error={fieldErrors.baseUrl}
-              />
-            </div>
+            {!hosted && (
+              <div className="mb-4">
+                <Input
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => { setBaseUrl(e.target.value); clearFieldError('baseUrl'); }}
+                  onBlur={() => validateLoginField('baseUrl')}
+                  title="Server URL"
+                  error={fieldErrors.baseUrl}
+                />
+              </div>
+            )}
             <div className="mb-6">
               <Input
                 type="password"
@@ -257,16 +248,18 @@ export default function LoginPage() {
           </form>
         ) : (
           <form onSubmit={handleSignup}>
-            <div className="mb-4">
-              <Input
-                type="url"
-                value={baseUrl}
-                onChange={(e) => { setBaseUrl(e.target.value); clearFieldError('baseUrl'); }}
-                onBlur={() => validateSignupField('baseUrl')}
-                title="Server URL"
-                error={fieldErrors.baseUrl}
-              />
-            </div>
+            {!hosted && (
+              <div className="mb-4">
+                <Input
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => { setBaseUrl(e.target.value); clearFieldError('baseUrl'); }}
+                  onBlur={() => validateSignupField('baseUrl')}
+                  title="Server URL"
+                  error={fieldErrors.baseUrl}
+                />
+              </div>
+            )}
             <div className="mb-6">
               <Input
                 type="email"

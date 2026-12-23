@@ -480,6 +480,17 @@ async def test_lazy_expiry_on_get(
     )
 
 
+
+async def _link_session(db_session, session_id: str, project_id: str) -> None:
+    from sqlalchemy import update as _update
+
+    from sessionfs.server.db.models import Session as _Session
+
+    await db_session.execute(
+        _update(_Session).where(_Session.id == session_id).values(project_id=project_id)
+    )
+    await db_session.commit()
+
 # ── claim: dropped attachments + race-loss ──
 
 
@@ -517,6 +528,10 @@ async def test_claim_drops_inaccessible_attachments(
     )
     db_session.add(page)
     await db_session.commit()
+    # The recipient can read the project (a session linked to it), so the
+    # page is dropped because it is deleted, not because it is unreadable.
+    _, recipient_hdrs = second_user
+    await _link_session(db_session, await _push_session(client, recipient_hdrs, sample_sfs_tar), "proj_drop")
 
     user, recipient_headers = second_user
     h = await _create_handoff(
@@ -1049,9 +1064,12 @@ async def test_claim_drops_org_persona_for_non_member_recipient(
         client, auth_headers, sample_sfs_tar, db_session, test_user, "p3neg"
     )
     user, recipient_headers = second_user
-    # Recipient's own session on the same repo → project access without
-    # org membership (captured-session path).
-    await _push_session(client, recipient_headers, sample_sfs_tar)
+    # Recipient's own session linked to the project → project access
+    # without org membership (captured-session path). A remote match alone
+    # no longer grants access (v0.34.6), so link it as a former member's
+    # session would be.
+    rsid = await _push_session(client, recipient_headers, sample_sfs_tar)
+    await _link_session(db_session, rsid, proj.id)
 
     h = await _create_handoff(
         client, auth_headers, sid,

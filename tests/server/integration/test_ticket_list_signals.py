@@ -324,6 +324,7 @@ async def test_captured_session_reader_sees_signals_with_masked_emails(
             title="s", message_count=0, total_input_tokens=0, total_output_tokens=0, tags="[]",
             blob_key="b", blob_size_bytes=0, etag="e",
             git_remote_normalized=project.git_remote_normalized,
+            project_id=project.id,
             created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
         )
     )

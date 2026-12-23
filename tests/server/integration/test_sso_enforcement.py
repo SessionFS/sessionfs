@@ -42,6 +42,13 @@ from sessionfs.server.db.models import (
 # ---------------------------------------------------------------------------
 
 
+
+@pytest.fixture(autouse=True)
+def _fixture_secret_names_allowed(monkeypatch):
+    """The fixtures' client secret variables aren't bound to the random test
+    org ids, so the operator allowlist admits them (v0.34.6 org binding)."""
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "SFS_OIDC_CLIENT_SECRET_TEST_OIDC_CLIENT_SECRET,SFS_OIDC_CLIENT_SECRET_SECRET,SFS_OIDC_CLIENT_SECRET_S1,SFS_OIDC_CLIENT_SECRET_S2,SFS_OIDC_CLIENT_SECRET_X,SFS_OIDC_CLIENT_SECRET_OWNER_SECRET,SFS_OIDC_CLIENT_SECRET_MY_OIDC_SECRET")
+
 def _hdrs(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
@@ -164,7 +171,7 @@ async def _setup_enforcing_org(
         display_name="Test IdP",
         issuer="https://idp.acme.com",
         client_id="test-client",
-        client_secret_ref="env:SECRET",
+        client_secret_ref="env:SFS_OIDC_CLIENT_SECRET_SECRET",
         enabled=True,
         enforced=True,
         discovery_fetched_at=now,
@@ -630,7 +637,7 @@ async def test_enforcement_arming_requires_verified_domain(
         display_name="Test IdP",
         issuer="https://idp.acme.com",
         client_id="test-client",
-        client_secret_ref="env:SECRET",
+        client_secret_ref="env:SFS_OIDC_CLIENT_SECRET_SECRET",
         enabled=True,
         enforced=False,
         discovery_fetched_at=now,
@@ -664,7 +671,7 @@ async def test_enforcement_arming_requires_enabled_provider(
         display_name="Test IdP",
         issuer="https://idp.acme.com",
         client_id="test-client",
-        client_secret_ref="env:SECRET",
+        client_secret_ref="env:SFS_OIDC_CLIENT_SECRET_SECRET",
         enabled=False,
         enforced=False,
         discovery_fetched_at=now,
@@ -717,7 +724,7 @@ async def test_free_tier_blocked_on_provider_create(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
             },
         )
     assert resp.status_code == 403, f"FREE tier should be blocked. Got: {resp.text}"
@@ -982,7 +989,7 @@ async def test_multi_org_admin_not_500_on_sso_route(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "env:SECRET",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
             },
         )
     # The whole point: NOT a 500. The paid path org is allowed → 200.

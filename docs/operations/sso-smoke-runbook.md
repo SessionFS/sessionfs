@@ -9,9 +9,12 @@ entry are HUMAN steps** (accounts + secrets stay with the operator).
 2. In the IdP, create an OIDC Web app: redirect URI
    `https://api.sessionfs.dev/api/v1/auth/sso/callback` (or your self-hosted
    API origin + the same path). Note issuer, client_id, client_secret.
-3. Put the client secret in the API's environment under a var of your
-   choosing (e.g. `OKTA_SMOKE_SECRET`) — the provider config references it as
-   `env:OKTA_SMOKE_SECRET`; the secret value never enters SessionFS.
+3. Put the client secret in the API's environment as
+   `SFS_OIDC_CLIENT_SECRET_<ORG>_<NAME>` (e.g. `SFS_OIDC_CLIENT_SECRET_ORG_AB12_OKTA` for org `org_ab12`)
+   — the provider config references it as
+   `env:SFS_OIDC_CLIENT_SECRET_ORG_AB12_OKTA`; the secret value never enters
+   SessionFS. Other names are refused unless listed in
+   `SFS_OIDC_SECRET_ENV_ALLOWLIST`.
 4. A paid-tier org you own, with a test domain you can publish DNS TXT for.
 
 ## The matrix (run per IdP)

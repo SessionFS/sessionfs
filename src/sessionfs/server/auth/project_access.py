@@ -268,37 +268,18 @@ async def accessible_project_ids_subquery(
 
 def _captured_condition(p, user_id: str):
     """Captured-session branch over the aliased project ``p``: a session the
-    user owns is linked to it, or sits on its primary/linked repository.
-    A repo-reclaimed project never matches by remote."""
-    user_remotes = (
-        select(Session.git_remote_normalized)
-        .where(
-            Session.user_id == user_id,
-            Session.git_remote_normalized.is_not(None),
-            Session.git_remote_normalized != "",
-        )
-        .correlate(None)
-    )
+    user owns is linked to it (``Session.project_id``).
+
+    A matching git remote alone grants nothing. Anyone can push a session
+    whose workspace names any remote, so the remote proves nothing about
+    access to the repository; only a link made under the push-time checks
+    in ``routes/sessions._resolve_project_id_for_session`` counts."""
     linked = (
         select(Session.project_id)
         .where(Session.user_id == user_id, Session.project_id.is_not(None))
         .correlate(None)
     )
-    via_repo = (
-        select(ProjectRepo.project_id)
-        .where(ProjectRepo.git_remote_normalized.in_(user_remotes))
-        .correlate(None)
-    )
-    return or_(
-        p.id.in_(linked),
-        and_(
-            p.repo_reclaimed_at.is_(None),
-            or_(
-                p.git_remote_normalized.in_(user_remotes),
-                p.id.in_(via_repo),
-            ),
-        ),
-    )
+    return p.id.in_(linked)
 
 
 async def editable_project_ids_subquery(db: AsyncSession, user_id: str) -> Select:
@@ -466,9 +447,9 @@ def project_session_clause(project: Project, *, legacy_only: bool = False):
     project attribution (``project_id IS NULL``): a session explicitly
     attributed to project B is never pulled into project A just because it
     sits on one of A's remotes.  The session helper uses this mode so a
-    project-scoped conversation only reads that project's sessions; the
-    access predicate keeps the wider default (any session on the remote
-    grants captured-session read access, as before).
+    project-scoped conversation only reads that project's sessions. Access
+    checks never use this clause: a remote match alone grants no access
+    (``user_can_access_project`` counts linked sessions only).
     """
     predicates = [Session.project_id == project.id]
     if project.repo_reclaimed_at is None and project.git_remote_normalized is not None:
@@ -500,7 +481,9 @@ async def user_can_access_project(
     captured = (
         await db.execute(
             select(Session.id)
-            .where(Session.user_id == user_id, project_session_clause(project))
+            # Linked sessions only: a remote match alone is not proof of
+            # access (see _captured_condition).
+            .where(Session.user_id == user_id, Session.project_id == project.id)
             .limit(1)
         )
     ).scalar_one_or_none()

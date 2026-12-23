@@ -52,6 +52,7 @@ from sessionfs.server.db.models import (
 )
 from sessionfs.server.services.oidc import consume_login_attempt
 from sessionfs.server.services.oidc_fetch import SsrfError, oidc_fetch_json
+from sessionfs.server.services.oidc_secret_ref import ENV_PREFIX, env_ref_name_allowed
 from sessionfs.server.services.oidc_token import (
     TokenValidationError,
     validate_id_token,
@@ -157,23 +158,34 @@ class SsoPendingResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _resolve_client_secret(client_secret_ref: str) -> str:
+def _resolve_client_secret(client_secret_ref: str, org_id: str | None = None) -> str:
     """Resolve an IdP client secret from its ref.
 
     Supports:
-      - env:VAR_NAME → os.environ[VAR_NAME]
+      - env:VAR_NAME → os.environ[VAR_NAME], only for a variable an SSO
+        provider may name (services/oidc_secret_ref.py). The value is sent to
+        the provider's token endpoint, a host the org admin chooses, so a ref
+        naming any other variable is refused here as well as on save.
       - plain string → returned as-is (dev/test only)
 
-    NEVER logs or persists the resolved secret.
+    NEVER logs or persists the resolved secret. Errors never name the
+    variable, so a caller can't probe which variables exist.
     """
-    if client_secret_ref.startswith("env:"):
-        var = client_secret_ref[4:]
+    if client_secret_ref.startswith(ENV_PREFIX):
+        var = client_secret_ref[len(ENV_PREFIX):]
+        if not env_ref_name_allowed(var, org_id):
+            logger.warning("SSO login refused: client_secret_ref names a disallowed variable")
+            raise HTTPException(
+                500,
+                "This SSO provider's client secret reference is not allowed. "
+                "Ask an org admin to update it.",
+            )
         val = os.environ.get(var, "")
         if not val:
             raise HTTPException(
                 500,
-                f"Client secret environment variable {var} is not set. "
-                "Please configure the IdP client secret.",
+                "This SSO provider's client secret is not configured. "
+                "Ask your SessionFS operator to set it.",
             )
         return val
     # Dev/test: plain string
@@ -618,7 +630,7 @@ async def sso_callback(
     jwks = await _fetch_jwks(jwks_uri)
 
     # Resolve client secret (NEVER logged)
-    client_secret = _resolve_client_secret(idp.client_secret_ref)
+    client_secret = _resolve_client_secret(idp.client_secret_ref, idp.org_id)
 
     # ---- 3. Exchange code for tokens -----------------------------------
     token_response = await _exchange_code(

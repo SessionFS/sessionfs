@@ -325,17 +325,12 @@ async def test_owner_still_has_access_without_org_membership(
 
 
 @pytest.mark.asyncio
-async def test_session_on_linked_non_primary_repo_grants_access(
+async def test_session_naming_a_linked_repo_grants_no_access(
     client, db_session: AsyncSession
 ):
-    """P2-fix regression: a user with a session on a LINKED (non-primary)
-    repo must be granted access via Session.git_remote_normalized matching
-    a ProjectRepo row, even when the session's project_id is NULL.
-
-    Before the fix, the captured-session branch only checked
-    Session.project_id == project.id — legacy sessions on non-primary
-    remotes were wrongly 403d.
-    """
+    """v0.34.6: a session whose remote matches one of the project's repos
+    but isn't linked to the project grants nothing. Anyone can push a
+    session that names any remote, so the remote proves no access."""
     from sessionfs.server.db.models import ProjectRepo, Session as SessionRow
 
     # Owner creates a personal project with primary remote.
@@ -381,12 +376,8 @@ async def test_session_on_linked_non_primary_repo_grants_access(
     )
     await db_session.commit()
 
-    # User B must be granted access — their session's remote matches
-    # a linked ProjectRepo row.
+    # User B gets nothing: the remote match alone is not proof of access.
     resp = await client.get(
         f"/api/v1/projects/{project.id}/personas", headers=other_hdr
     )
-    assert resp.status_code == 200, (
-        f"User with session on linked non-primary repo should have access, "
-        f"got {resp.status_code}: {resp.text[:200]}"
-    )
+    assert resp.status_code in (403, 404), resp.text[:200]

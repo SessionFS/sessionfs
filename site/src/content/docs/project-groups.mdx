@@ -28,10 +28,10 @@ By default an organization keeps today's behavior: every member can read and edi
 
 | Action | Unrestricted (default) | Restricted |
 |--------|------------------------|------------|
-| Read | Owner, any org member, captured-session reader | Owner, org admin/owner, group grant (reader/editor/admin) |
+| Read | Owner, any org member, someone with a session linked to the project | Owner, org admin/owner, group grant (reader/editor/admin) |
 | Edit | Owner, any org member | Owner, org admin/owner, group grant (editor/admin) |
 
-In a restricted org, syncing a session from a project's repository no longer gives anyone access to that project, and a pushed session is linked to the project only if the person pushing it already has read access; otherwise it stays an unlinked session that belongs to them.
+Syncing a session that merely names a project's repository never gives anyone access to that project (since v0.34.6). In a restricted org, a pushed session is linked to the project only if the person pushing it already has read access, and a linked session grants no access of its own; otherwise it stays an unlinked session that belongs to them.
 
 Turning it on is an org-wide access change, so it is recorded in the org audit trail. It requires the `project_groups` feature (Team+); if the org's plan later drops that feature, the restriction stays on (fail closed) until an admin clears it. If an org's stored settings can't be read, the org is treated as restricted.
 

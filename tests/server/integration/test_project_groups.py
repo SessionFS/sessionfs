@@ -1111,11 +1111,12 @@ async def test_unrestricted_member_push_links_and_reads(
     sid = await _push(client, member_h, remote)
     assert await _session_project_id(db_session, sid) == project.id
     assert await user_can_access_project(db_session, member.id, project)
-    # A non-member with a clone keeps today's captured-session read.
+    # A non-member whose session only names the remote gets nothing
+    # (v0.34.6: a remote match is not proof of access).
     await _clone_session(db_session, outsider, project)
-    assert await user_can_access_project(db_session, outsider.id, project)
+    assert not await user_can_access_project(db_session, outsider.id, project)
     assert not await user_can_edit_project(db_session, outsider.id, project)
-    assert project.id in {p.id for p in await list_accessible_projects(db_session, outsider.id)}
+    assert project.id not in {p.id for p in await list_accessible_projects(db_session, outsider.id)}
 
 
 @pytest.mark.asyncio
@@ -1395,11 +1396,11 @@ async def test_auto_extract_respects_restriction(
 
 
 @pytest.mark.asyncio
-async def test_auto_extract_unrestricted_unchanged(
+async def test_auto_extract_unrestricted_needs_standing(
     client: AsyncClient, db_session: AsyncSession, monkeypatch
 ):
-    """Outside restricted orgs any pusher on the remote still contributes,
-    including a non-member (today's behaviour)."""
+    """Outside restricted orgs a member still contributes, but a non-member
+    who only names the remote does not (v0.34.6)."""
     owner, _ = await _user(db_session, "owner")
     member, _ = await _user(db_session, "member")
     outsider, _ = await _user(db_session, "outsider")
@@ -1410,7 +1411,7 @@ async def test_auto_extract_unrestricted_unchanged(
 
     for u in (member, outsider):
         await _run_auto_extract(monkeypatch, project, u)
-    assert await _entry_users(db_session, project) == {member.id, outsider.id}
+    assert await _entry_users(db_session, project) == {member.id}
 
 
 @pytest.mark.asyncio

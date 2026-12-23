@@ -330,7 +330,8 @@ description, acceptance criteria, priority and assignee are pre-filled from the
 helper's draft and can be changed, and the comment form's body can be edited
 the same way. Confirm creates the ticket or comment under your own name, with
 a provenance line appended to the description or comment, and links the new
-ticket from the card. A ticket a captured-session reader creates starts
+ticket from the card. A ticket created by a reader outside the project's
+organization starts
 *suggested* so a project editor can approve it; a helper comment is always a
 plain comment (`verdict_trusted` is always false), never a trusted review
 verdict — a body with any line that starts with a review verdict marker is

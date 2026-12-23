@@ -1908,6 +1908,7 @@ async def test_assignee_compass_does_not_bypass_authz(
             blob_size_bytes=0,
             etag="e",
             git_remote_normalized=project.git_remote_normalized,
+            project_id=project.id,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
@@ -2361,6 +2362,7 @@ async def test_close_requires_owner_or_admin(
             blob_size_bytes=0,
             etag="e",
             git_remote_normalized=project.git_remote_normalized,
+            project_id=project.id,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )

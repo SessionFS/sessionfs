@@ -2870,19 +2870,13 @@ async def _auto_extract_knowledge(
                 return
             if not project:
                 return
-            # GitHub #101: in an org that restricts project visibility, only a
-            # pusher who would be linked to the project (owner, org
-            # admin/owner, or a group grant) may add knowledge to it. Outside
-            # restricted orgs extraction keeps running for any pusher on the
-            # remote, as before.
-            from sessionfs.server.auth.project_access import (
-                project_restricts_visibility,
-                user_has_read_standing,
-            )
+            # Only a pusher who would be linked to the project (owner, org
+            # member, or in a restricted org admin/owner or a group grant)
+            # may add knowledge to it. A session that merely names the
+            # project's remote proves nothing (v0.34.6).
+            from sessionfs.server.auth.project_access import user_has_read_standing
 
-            if await project_restricts_visibility(
-                db, project
-            ) and not await user_has_read_standing(db, user_id, project):
+            if not await user_has_read_standing(db, user_id, project):
                 return
 
             from sessionfs.server.services.knowledge import extract_knowledge_entries

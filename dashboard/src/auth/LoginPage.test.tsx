@@ -96,6 +96,35 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button', { name: /create account/i })).toBeInTheDocument();
   });
 
+  it('shows the Server URL field outside the hosted dashboard', () => {
+    render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    expect(screen.getByText('Server URL')).toBeInTheDocument();
+  });
+
+  it('hides the Server URL field on the hosted dashboard and signs in to the hosted API', async () => {
+    const user = userEvent.setup();
+    const realLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...realLocation, hostname: 'app.sessionfs.dev' },
+    });
+    mockLogin.mockResolvedValue(undefined);
+    try {
+      const { unmount } = render(<MemoryRouter><LoginPage /></MemoryRouter>);
+      expect(screen.queryByText('Server URL')).not.toBeInTheDocument();
+      await user.type(screen.getByPlaceholderText('sk_sfs_…'), 'sk_sfs_' + 'a'.repeat(32));
+      await user.click(screen.getByRole('button', { name: /sign in/i }));
+      await waitFor(() => expect(mockLogin).toHaveBeenCalled());
+      expect(mockLogin.mock.calls[0][0]).toBe('https://api.sessionfs.dev');
+      unmount();
+
+      render(<MemoryRouter initialEntries={['/login?mode=signup']}><LoginPage /></MemoryRouter>);
+      expect(screen.queryByText('Server URL')).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
+    }
+  });
+
   it('starts SSO for an org slug and redirects to the IdP authorize URL', async () => {
     const user = userEvent.setup();
     const assignSpy = vi.fn();
