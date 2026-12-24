@@ -1815,6 +1815,20 @@ async def _handle_gitlab_mr(
             )
             if auth_user_id is not None:
                 stmt = stmt.where(Session.user_id == auth_user_id)
+            else:
+                # Global secret (Shield-SR L3, 0.34.7): no user is bound,
+                # and a matching remote proves nothing — anyone can push a
+                # session naming any remote. List only sessions LINKED to
+                # the project that owns this repository (linked under the
+                # push-time access checks); no project, no comment.
+                from sessionfs.server.services.project_resolver import (
+                    resolve_project_by_remote,
+                )
+
+                repo_project = await resolve_project_by_remote(db, normalized)
+                if repo_project is None:
+                    return
+                stmt = stmt.where(Session.project_id == repo_project.id)
             stmt = stmt.order_by(Session.created_at.desc()).limit(10)
 
             result = await db.execute(stmt)

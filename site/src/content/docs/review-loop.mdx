@@ -202,12 +202,23 @@ Merge when the ticket is ready at the head commit you are about to merge. `check
 
 - a trusted strict `VERIFIED-CLEAN` verdict exists;
 - its `reviewed_commit` equals the requested head exactly (a prefix match is not accepted);
-- the reviewer's identity differs from every implementer identity recorded for the ticket, so no one grades their own work (a service key counts as the person who created it, so two keys minted by the same person are one identity);
+- the reviewer's identity differs from every implementer identity recorded for the ticket, so no one grades their own work (a service key counts as the person who created it, so two keys minted by the same person are one identity), or the review is a [same-owner review](#same-owner-review-another-model-reviews-your-work) the project allows;
 - no open finding is harmful.
 
 A finding's harm is read from a `harm: <tag>` marker in its line (`data-exposed`, `money-spent`, `wrong-actor`, `crash`, `other` or `none`). `harm: none` marks a finding as checked and harmless; an untagged finding of medium severity or higher counts as harmful. If no implementer identity was recorded for the ticket, the answer is not ready.
 
 `get_ticket_review_state` still shows the raw state (`sfs ticket review-state` prints `Strict VERIFIED-CLEAN: yes`), but readiness is the merge gate: it also enforces the commit binding and the reviewer-identity check that review state alone does not. Run the full test suite on the merged result, then resolve the ticket (`resolve_ticket` or `sfs ticket resolve`) and remove the worktree. The work queue never changes a ticket's status on its own.
+
+## Same-owner review: another model reviews your work
+
+Working alone, you may not have a second person to mint a reviewer key. Same-owner review lets you build with one model and have a trusted reviewer key of your own, running a model from a **different family**, pass the review. For example, work done with Claude can be reviewed by GPT, Gemini, DeepSeek, Kimi or a local Llama model. The verdict counts for merge readiness, the loop's close and workflow gates when all of these hold:
+
+- the reviewer key is registered as a [trusted reviewer](#5-register-the-reviewer-and-create-the-queue) and is a different key from every implementer key on the ticket (a key never reviews its own work);
+- the review round records its model (`model` and `provider` on `record_review_round` or `sfs loop review`, sent with the reviewer key itself), and every implementer on the ticket, each key and each person, has a run that records its model (`start_worker_run`). Work done without a recorded run, or an unrecorded model, never counts;
+- the reviewer's model family (anthropic, openai, google, deepseek, moonshot, xai, mistral, zai, qwen, minimax, meta) differs from every implementer's. Claude Opus reviewing Claude Sonnet is the same family and doesn't count. Through OpenRouter, Bedrock or a local server the family comes from the model id (`google/gemini-3-pro` is google);
+- the project allows it: always on personal projects; for organization projects an owner or admin turns on **Organization → Settings → Same-owner review** (`same_owner_review` in `PUT /api/v1/orgs/{org_id}/settings`). It is on by default in the Community edition and off by default for other organizations.
+
+A person reviewing work their own key did never counts, with or without the setting. Readiness marks these verdicts `"independence": "same_owner"`, the dashboard shows "(same owner)" next to the reviewer, and the merge check on GitHub says the change was reviewed by another model run by the same owner, not an independent reviewer. The model is what the worker reports; SessionFS cannot see which model actually ran. Approvals and evaluation graders still need a different person.
 
 ## The one-call flow (v0.29.3)
 
@@ -229,7 +240,7 @@ Each role runs under its own credential. A person's own key works for any role. 
 | Implementer (`start_worker_run`, `finish_worker_run`, reading the ticket, `add_knowledge`) | `loops:read`, `loops:write`, `tickets:read`, `tickets:write`, `agent_runs:write`, `knowledge:read`, `knowledge:write` |
 | Reviewer (`record_review_round`, `check_merge_readiness`, `get_loop_status`) | `loops:read`, `loops:write`, `tickets:read`, `tickets:write`, `agent_runs:write`, `work_queues:read`, `work_queues:write`, `knowledge:read` |
 
-A service key counts as the person who minted it, so the reviewer's key must be minted by someone other than whoever runs or minted the implementer's credential; otherwise the verdict never counts as independent. Register the reviewer key as a trusted reviewer as in [step 5](#5-register-the-reviewer-and-create-the-queue).
+A service key counts as the person who minted it, so the reviewer's key must be minted by someone other than whoever runs or minted the implementer's credential; otherwise the verdict never counts as independent. Working alone, use [same-owner review](#same-owner-review-another-model-reviews-your-work) with a reviewer on a different model family. Register the reviewer key as a trusted reviewer as in [step 5](#5-register-the-reviewer-and-create-the-queue).
 
 1. **Design review first.** One reviewer reads the spec, not code, and answers four questions in writing: what happens to access when a step is slow, where money or quota is spent and whether every path counts it, what runs twice or in parallel, and which user or model values end up as identities, permissions or stored data. Record it as round 0 with `record_review_round` and `stage: "design"` against the loop's parent issue, and fix the spec before any worker starts.
 2. **Start the loop** with `start_review_loop`. The result carries a rendered brief for each child ticket (the description, the acceptance criteria and a **Known traps** section from the project's checklist), the reviewer queue, whether the reviewer is trusted, and the environment each role needs. Run each role under its own profile.

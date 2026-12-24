@@ -48,7 +48,13 @@ export interface TicketSpend {
 export interface Readiness {
   ready: boolean;
   reasons: string[];
-  verdict: { reviewer: string; reviewed_commit: string | null; at: string | null } | null;
+  verdict: {
+    reviewer: string;
+    reviewed_commit: string | null;
+    at: string | null;
+    /** "same_owner": another model run by the same owner reviewed it (absent on older servers). */
+    independence?: 'independent' | 'same_owner';
+  } | null;
   /** Approval policies that match this change (absent on older servers). */
   approvals?: TicketApproval[];
   /** Advisory notes, for example an advisory policy not yet approved. */

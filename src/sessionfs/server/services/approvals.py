@@ -784,6 +784,7 @@ async def ticket_readiness(
         load_implementer_identities,
         load_key_minters,
         load_review_comments,
+        load_same_owner_contexts,
     )
 
     # A thread longer than the cap fails closed (never ready, so no approval
@@ -791,12 +792,16 @@ async def ticket_readiness(
     comments, truncated = await load_review_comments(db, ticket.id)
     identities = (await load_implementer_identities(db, [ticket]))[ticket.id]
     key_minters = await load_key_minters(db, comments, identities)
+    same_owner = (
+        await load_same_owner_contexts(db, [ticket], {ticket.id: identities})
+    ).get(ticket.id)
     readiness = compute_merge_readiness(
         comments=comments,
         sha=sha,
         implementer_identities=identities,
         key_minters=key_minters,
         history_truncated=truncated,
+        same_owner=same_owner,
     )
     approvals = await evaluate_approvals(
         db, ticket, sha, create=False, comments=comments, show_names=show_names,
@@ -825,6 +830,7 @@ async def raise_ticket_approvals(db: AsyncSession, ticket: Ticket) -> Optional[s
         load_implementer_identities,
         load_key_minters,
         load_review_comments,
+        load_same_owner_contexts,
     )
 
     comments, truncated = await load_review_comments(db, ticket.id)
@@ -832,6 +838,9 @@ async def raise_ticket_approvals(db: AsyncSession, ticket: Ticket) -> Optional[s
         return None
     identities = (await load_implementer_identities(db, [ticket]))[ticket.id]
     key_minters = await load_key_minters(db, comments, identities)
+    same_owner = (
+        await load_same_owner_contexts(db, [ticket], {ticket.id: identities})
+    ).get(ticket.id)
 
     def _readiness(sha: str) -> dict:
         return compute_merge_readiness(
@@ -839,6 +848,7 @@ async def raise_ticket_approvals(db: AsyncSession, ticket: Ticket) -> Optional[s
             sha=sha,
             implementer_identities=identities,
             key_minters=key_minters,
+            same_owner=same_owner,
         )
 
     verdict = _readiness("").get("verdict") or {}

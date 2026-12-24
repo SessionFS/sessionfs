@@ -12446,6 +12446,17 @@
               }
             ],
             "title": "Restrict Project Visibility"
+          },
+          "same_owner_review": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Owner Review"
           }
         },
         "title": "OrgGeneralSettings",

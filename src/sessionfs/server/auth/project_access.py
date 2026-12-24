@@ -7,14 +7,13 @@ A user key can reach a project iff ANY of these holds:
 2. The project is org-scoped AND the user is a member of that org
    (`Project.org_id IS NOT NULL AND user_id IN
    OrgMember WHERE org_id = project.org_id`).
-3. The user has captured at least one session linked to this project
+3. The user has captured at least one session LINKED to this project
    (`Session.user_id == user_id AND
-   Session.project_id == project.id`), or on one of its repositories.
-   P2 (§3.3 B1): switched from remote-based matching
-   (Session.git_remote_normalized == Project.git_remote_normalized)
-   to project_id-based matching.  After multi-repo,
-   Project.git_remote_normalized is only the primary remote — users
-   with sessions on non-primary repos would falsely fail the old check.
+   Session.project_id == project.id`). Since 0.34.6 a session that only
+   sits on one of the project's repositories (a matching git remote)
+   grants nothing: anyone can push a session naming any remote, so only
+   a link made under the push-time checks counts
+   (`routes/sessions._resolve_project_id_for_session`).
 
 Those three branches are the READ tier (plus append-only CONTRIBUTE
 actions such as adding knowledge entries, tickets and comments). The
@@ -506,8 +505,9 @@ async def user_can_edit_project(
     of editor/admin may change the project.
 
     Captured-session access (branch 3) is READ + append-only CONTRIBUTE:
-    anyone who syncs a session from the same repository can read the
-    project and add to it (knowledge entries, tickets, comments, audit
+    a user with a session LINKED to the project (``Session.project_id``;
+    a matching git remote alone grants nothing) can read the project and
+    add to it (knowledge entries, tickets, comments, audit
     rows), but must not change its configuration or overwrite/delete
     shared content. ``user_is_project_admin`` is the stricter tier above
     this one (owner or org admin).

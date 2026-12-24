@@ -36,6 +36,7 @@ from sessionfs.server.services.handoff_helpers import (
     parse_event_payload,
     persist_lazy_expire,
     resolve_handoff_source_project,
+    resolve_sender_source_project,
     team_ids_for_user,
     validate_attachments_for_recipient,
     validate_attachments_for_sender,
@@ -306,7 +307,11 @@ async def create_handoff(
     # stranding guards and the merge persona-reference rewrite can
     # attribute PENDING handoffs to a project without re-resolving the
     # session's remote (legacy sessions have project_id NULL).
-    source_project = await resolve_handoff_source_project(db, None, session)
+    # Shield-SR L1 (0.34.6 review): the refs are checked against this project, so
+    # a user-key sender must be able to read it — a project found only by
+    # the session's git remote is not proof of access. An unreadable one
+    # counts as no source project (same refusal as an unregistered one).
+    source_project = await resolve_sender_source_project(db, auth, session)
 
     # GH #70 (Codex R10) — a persona-bearing handoff validates the
     # persona, then INSERTs: without the project scope lock the persona
@@ -335,7 +340,7 @@ async def create_handoff(
             raise HTTPException(status_code=404, detail="Session not found")
         # The anchor must still resolve to the project we locked; a
         # concurrent re-link would have changed it.
-        recheck_project = await resolve_handoff_source_project(db, None, session)
+        recheck_project = await resolve_sender_source_project(db, auth, session)
         if recheck_project is None or recheck_project.id != source_project.id:
             raise HTTPException(
                 status_code=409,
@@ -356,14 +361,16 @@ async def create_handoff(
             session=session,
             ticket_id=body.ticket_id,
             persona_name=body.persona_name,
-            project=source_project if body.persona_name else None,
+            project=source_project,
+            project_resolved=True,
         )
         await validate_attachments_for_sender(
             db,
             sender_id=user.id,
             session=session,
             attachments=[a.model_dump() for a in body.attachments],
-            project=source_project if body.persona_name else None,
+            project=source_project,
+            project_resolved=True,
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

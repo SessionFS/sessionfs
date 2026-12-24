@@ -772,3 +772,79 @@ async def test_lease_takeover_keeps_previous_holder_as_implementer(
     r = await _round(client, e, verdict="VERIFIED-CLEAN", findings=[])
     assert r.status_code == 201 and r.json()["verdict_trusted"] is True
     assert (await _item(db_session, e)).item_status != "done"
+
+
+async def _owner_reviewer_key(db: AsyncSession, e: Env) -> str:
+    key_row, raw = await _make_service_key(
+        db, e.org, e.owner,
+        ["loops:write", "tickets:write", "agent_runs:write", "work_queues:write"],
+        project_ids=[e.project.id],
+    )
+    db.add(
+        TrustedReviewer(
+            id=f"tr_{uuid.uuid4().hex[:16]}",
+            project_id=e.project.id,
+            service_key_id=key_row.id,
+            reviewer_persona="reviewer",
+            is_active=True,
+            created_by_user_id=e.owner.id,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
+    return raw
+
+
+async def _turn_on_same_owner(db: AsyncSession, e: Env) -> None:
+    import json as _json
+
+    e.org.settings = _json.dumps({"general": {"same_owner_review": True}})
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_same_owner_key_on_another_model_closes_item_when_allowed(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch
+):
+    monkeypatch.setenv("SFS_EDITION", "enterprise")
+    e = await _env(db_session, client)
+    run_id = (
+        await _start_worker(client, e, model="claude-opus-5-5", provider="anthropic")
+    ).json()["run_id"]
+    await _finish(client, e, run_id)
+    raw = await _owner_reviewer_key(db_session, e)
+    # Org setting off (Enterprise default): the owner's key can't close it.
+    r = await _round(
+        client, e, key=raw, verdict="VERIFIED-CLEAN", findings=[],
+        model="gpt-6.2-sol", provider="openai",
+    )
+    assert r.status_code == 201, r.text
+    assert (await _item(db_session, e)).item_status != "done"
+    # Turned on, a different model family closes it.
+    await _turn_on_same_owner(db_session, e)
+    r = await _round(
+        client, e, key=raw, round=2, verdict="VERIFIED-CLEAN", findings=[],
+        model="gpt-6.2-sol", provider="openai",
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["item_status"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_same_owner_key_on_the_same_model_family_never_closes(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch
+):
+    monkeypatch.setenv("SFS_EDITION", "enterprise")
+    e = await _env(db_session, client)
+    await _turn_on_same_owner(db_session, e)
+    run_id = (
+        await _start_worker(client, e, model="claude-opus-5-5", provider="anthropic")
+    ).json()["run_id"]
+    await _finish(client, e, run_id)
+    raw = await _owner_reviewer_key(db_session, e)
+    r = await _round(
+        client, e, key=raw, verdict="VERIFIED-CLEAN", findings=[],
+        model="claude-sonnet-5-5", provider="anthropic",
+    )
+    assert r.status_code == 201, r.text
+    assert (await _item(db_session, e)).item_status != "done"

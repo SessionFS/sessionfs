@@ -83,6 +83,8 @@ Neither close changes the ticket's own status [^close-ticket].
 
 `check_merge_readiness` (`GET …/tickets/{ticket_id}/readiness?sha=`) is a pure read with no side effects: it raises no approval requests [^readiness-read]. It is ready only when the latest trusted verdict, in the order verdicts were recorded, is a strict `VERIFIED-CLEAN` bound to exactly the requested full commit, the reviewer is independent of every implementer, and no harmful finding is open [^sha-moved] [^short-sha] [^out-of-order]. A review history longer than the loaded window fails closed [^truncated-readiness].
 
+Here and in the close rules above, "independent" also covers a [same-owner review](/review-loop/#same-owner-review-another-model-reviews-your-work) the project allows: your own trusted reviewer key on a different model family. Readiness then marks the verdict `"independence": "same_owner"`.
+
 ## Merge check post
 
 After a verdict, an approval decision, a policy change, a pull request webhook or an explicit trigger (`POST …/tickets/{ticket_id}/merge-check`), SessionFS recomputes readiness and posts the **SessionFS review loop** check run on GitHub (or a commit status on GitLab).

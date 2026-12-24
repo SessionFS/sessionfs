@@ -100,8 +100,9 @@ async def _accessible_project_ids(db: AsyncSession, user_id: str) -> set[str]:
        the Team handoff use case.) When the org restricts visibility
        (GitHub #101) only org admins/owners and group grantees qualify.
     3. Captured session — a session the user owns is linked to the
-       project or sits on one of its repositories. Never in an org that
-       restricts visibility.
+       project (``Session.project_id``). A session that only sits on one
+       of the project's repositories grants nothing. Never in an org
+       that restricts visibility.
     """
     from sessionfs.server.auth.project_access import accessible_project_ids_subquery
 
@@ -142,6 +143,38 @@ async def resolve_handoff_source_project(
     return project
 
 
+async def resolve_sender_source_project(
+    db: AsyncSession,
+    auth,
+    session: SessionModel,
+) -> Project | None:
+    """The source project a NEW handoff's refs are checked against, or
+    None when the sender may not read it.
+
+    Resolution is `resolve_handoff_source_project` (the session's linked
+    `project_id` first, then its git remote). The remote proves nothing
+    about access — anyone can push a session naming any remote — so a
+    user-key sender must be able to read the resolved project
+    (`user_can_access_project`). Otherwise it is treated exactly like an
+    unregistered project: ticket / KB / wiki refs then fail validation
+    with the same message, and the handoff stores no anchor, so the
+    response never reveals that the project exists.
+
+    Service keys are bounded by `assert_service_key_handoff_boundary`
+    (key org + project allowlist), which the create route runs first.
+    """
+    project = await resolve_handoff_source_project(db, None, session)
+    if project is None:
+        return None
+    if getattr(auth, "key_kind", "user") == "service":
+        return project
+    from sessionfs.server.auth.project_access import user_can_access_project
+
+    if not await user_can_access_project(db, session.user_id, project):
+        return None
+    return project
+
+
 async def validate_provenance_for_sender(
     db: AsyncSession,
     *,
@@ -150,6 +183,7 @@ async def validate_provenance_for_sender(
     ticket_id: str | None,
     persona_name: str | None,
     project: Project | None = None,
+    project_resolved: bool = False,
 ) -> tuple[str | None, str | None]:
     """Validate sender's ticket_id + persona_name attribution at create
     time. Returns (snapshot_ticket_title, snapshot_persona_name).
@@ -174,7 +208,10 @@ async def validate_provenance_for_sender(
     snapshot_persona_name: str | None = None
     if not ticket_id and not persona_name:
         return None, None
-    if project is None:
+    # `project_resolved=True`: the caller already resolved (and access-
+    # checked) the project; None then means "no readable source project"
+    # and must not fall back to a fresh, unchecked resolution.
+    if project is None and not project_resolved:
         project = await resolve_handoff_source_project(db, None, session)
     if project is None:
         raise ValueError(
@@ -221,6 +258,7 @@ async def validate_attachments_for_sender(
     session: SessionModel,
     attachments: list[dict],
     project: Project | None = None,
+    project_resolved: bool = False,
 ) -> None:
     """Validate each attachment ref resolves to an entity in the
     session's project at create time. Raises ValueError on cross-project
@@ -233,8 +271,9 @@ async def validate_attachments_for_sender(
     if not attachments:
         return
     # Prefer session.project_id (authoritative FK) before falling
-    # back to remote resolution (§3.3 A6).
-    if project is None:
+    # back to remote resolution (§3.3 A6). `project_resolved=True` means
+    # the caller already resolved + access-checked it (None = unreadable).
+    if project is None and not project_resolved:
         project = await resolve_handoff_source_project(db, None, session)
     if project is None:
         raise ValueError("Session's project is not registered")

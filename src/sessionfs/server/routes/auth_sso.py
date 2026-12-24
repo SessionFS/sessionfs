@@ -52,7 +52,11 @@ from sessionfs.server.db.models import (
 )
 from sessionfs.server.services.oidc import consume_login_attempt
 from sessionfs.server.services.oidc_fetch import SsrfError, oidc_fetch_json
-from sessionfs.server.services.oidc_secret_ref import ENV_PREFIX, env_ref_name_allowed
+from sessionfs.server.services.oidc_secret_ref import (
+    ENV_PREFIX,
+    env_ref_name_allowed,
+    ref_scheme_unsupported,
+)
 from sessionfs.server.services.oidc_token import (
     TokenValidationError,
     validate_id_token,
@@ -166,11 +170,21 @@ def _resolve_client_secret(client_secret_ref: str, org_id: str | None = None) ->
         provider may name (services/oidc_secret_ref.py). The value is sent to
         the provider's token endpoint, a host the org admin chooses, so a ref
         naming any other variable is refused here as well as on save.
+      - k8s: / projects/ refs → refused. They used to pass the save check
+        but were never resolved (the ref string itself went to the IdP as
+        the secret), so no working setup uses one.
       - plain string → returned as-is (dev/test only)
 
     NEVER logs or persists the resolved secret. Errors never name the
     variable, so a caller can't probe which variables exist.
     """
+    if ref_scheme_unsupported(client_secret_ref):
+        logger.warning("SSO login refused: client_secret_ref uses an unsupported scheme")
+        raise HTTPException(
+            500,
+            "This SSO provider's client secret reference is not supported. "
+            "Ask an org admin to change it to an env: reference.",
+        )
     if client_secret_ref.startswith(ENV_PREFIX):
         var = client_secret_ref[len(ENV_PREFIX):]
         if not env_ref_name_allowed(var, org_id):

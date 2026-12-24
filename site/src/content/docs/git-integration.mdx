@@ -38,7 +38,10 @@ Options:
 SessionFS can post a **"SessionFS review loop"** check run on a pull request.
 The check run is green (`success`) only when the ticket's review loop has a
 trusted `VERIFIED-CLEAN` verdict bound to the exact head commit, the reviewer
-is not the implementer, and there are no open harmful findings. Otherwise it
+is not the implementer, and there are no open harmful findings. A
+[same-owner review](/review-loop/#same-owner-review-another-model-reviews-your-work)
+the project allows also passes, and the check's summary says the review was
+not independent. Otherwise it
 posts `action_required`, with the reasons in the summary. Make the check
 required in your branch protection and GitHub blocks the merge until the
 commit is ready.

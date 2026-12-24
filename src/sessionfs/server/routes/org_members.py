@@ -306,6 +306,12 @@ class OrgGeneralSettings(BaseModel):
     # (Team+). ``None`` is the partial-PUT "leave unchanged" sentinel; reads
     # always return a bool.
     restrict_project_visibility: bool | None = None
+    # Same-owner review (0.34.7): a trusted reviewer key on a different model
+    # family may close the review of work done by another key of the same
+    # owner. Reads return the effective value (default: on in the Community
+    # edition, off otherwise). On PUT an omitted key is left alone and an
+    # explicit ``null`` clears the override back to that default.
+    same_owner_review: bool | None = None
 
 
 def _read_general_settings(org: Organization) -> OrgGeneralSettings:
@@ -332,7 +338,14 @@ def _read_general_settings(org: Organization) -> OrgGeneralSettings:
         # Always a bool on read. Unreadable settings report True: access
         # checks treat them as restricted (fail closed).
         restrict_project_visibility=settings_restrict_visibility(org.settings),
+        same_owner_review=_same_owner_setting(org.settings),
     )
+
+
+def _same_owner_setting(settings: object) -> bool:
+    from sessionfs.server.services.review_state import org_same_owner_review
+
+    return org_same_owner_review(settings)
 
 
 @router.get("/{org_id}/settings", response_model=OrgGeneralSettings)
@@ -514,6 +527,7 @@ async def update_org_settings(
     # alone, explicit ``null`` clears the override (drops the key so it reverts
     # to the platform default).  ``auto_join_domains`` keeps its own sentinel —
     # ``[]`` clears it, ``null``/omitted leaves it unchanged.
+    prev_same_owner = _same_owner_setting(org.settings)
     general = dict(previous_general)
     fields_set = body.model_fields_set
     for key, value in body.model_dump().items():
@@ -537,6 +551,22 @@ async def update_org_settings(
     # Audit a restricted-visibility toggle (GitHub #101) — an org-wide access
     # change is exactly what the org audit trail is for.
     new_restrict = settings_restrict_visibility(org.settings)
+    if prev_same_owner != _same_owner_setting(org.settings):
+        db.add(
+            OrgAuditEvent(
+                id=f"oae_{uuid.uuid4().hex[:24]}",
+                org_id=org.id,
+                org_name_snapshot=org.name,
+                event_type="org_settings_same_owner_review_changed",
+                actor_user_id=user.id,
+                actor_email_snapshot=user.email,
+                actor_role_at_time=role,
+                target_type="settings",
+                target_id=org.id,
+                before=json.dumps({"same_owner_review": prev_same_owner}),
+                after=json.dumps({"same_owner_review": _same_owner_setting(org.settings)}),
+            )
+        )
     if prev_restrict != new_restrict:
         db.add(
             OrgAuditEvent(

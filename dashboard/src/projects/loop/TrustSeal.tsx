@@ -34,6 +34,7 @@ export function TrustSeal({ readiness, compact = false }: TrustSealProps) {
   const titleId = useId();
   const { ready, verdict, approvals, warnings } = readiness;
   const reasons = withoutApprovalReasons(readiness.reasons, approvals);
+  const sameOwner = verdict?.independence === 'same_owner';
 
   if (!ready) {
     const shown = compact ? reasons.slice(0, 1) : reasons;
@@ -78,6 +79,11 @@ export function TrustSeal({ readiness, compact = false }: TrustSealProps) {
       >
         <span className="text-brand"><Check /></span>
         <span className="font-medium text-text-primary">{verdict.reviewer || 'Trusted reviewer'}</span>
+        {sameOwner && (
+          <span className="text-text-tertiary" data-testid="trust-seal-same-owner">
+            (same owner)
+          </span>
+        )}
         <span className="text-text-tertiary" aria-hidden="true">·</span>
         <span className="font-mono">{shortSha(verdict.reviewed_commit)}</span>
         <span className="text-text-tertiary" aria-hidden="true">·</span>
@@ -104,7 +110,9 @@ export function TrustSeal({ readiness, compact = false }: TrustSealProps) {
           </div>
         </dl>
         <p className="mt-4 text-xs text-text-tertiary">
-          A trusted reviewer other than the author found no open findings on exactly this commit.
+          {sameOwner
+            ? 'A trusted reviewer on a different model, run by the same owner as the author, found no open findings on exactly this commit. It is not an independent review.'
+            : 'A trusted reviewer other than the author found no open findings on exactly this commit.'}
         </p>
         <DialogFooter>
           <Button variant="secondary" onClick={() => setOpen(false)}>Close</Button>

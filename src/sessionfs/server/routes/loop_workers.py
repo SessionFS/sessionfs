@@ -1067,17 +1067,29 @@ async def _round_view(
 
 
 async def _reviewer_is_independent(
-    db: AsyncSession, ticket: Ticket, auth: Any
+    db: AsyncSession,
+    ticket: Ticket,
+    auth: Any,
+    *,
+    reviewer_provider: str | None = None,
+    reviewer_model: str | None = None,
 ) -> bool:
-    """True only when the reviewer is provably not any recorded implementer.
+    """True only when the reviewer is provably not any recorded implementer,
+    or is another of the owner's agents on a different model family where the
+    project allows same-owner review (``review_state.SameOwnerContext``).
 
     Uses the shared identity loaders (work-queue items, implementer runs, the
     current lease's start context, the resolver). Fails closed: an empty
     implementer set or an unresolvable service-key minter is NOT independent.
     """
+    from dataclasses import replace
+
     from sessionfs.server.services.review_state import (
+        identity_overlap,
         load_implementer_identities,
         load_key_minters,
+        load_same_owner_contexts,
+        model_family,
     )
 
     identities = [
@@ -1090,25 +1102,32 @@ async def _reviewer_is_independent(
     reviewer_key = auth.service_key_id if auth.key_kind == "service" else None
     pseudo = [{"verdict_trusted": True, "service_key_id": reviewer_key}] if reviewer_key else []
     minters = await load_key_minters(db, pseudo, identities)
-
-    reviewer_users: set[str] = {auth.user.id}
-    if reviewer_key:
-        minter = minters.get(reviewer_key)
-        if not minter:
-            return False
-        reviewer_users |= minter
+    reviewer_minter = minters.get(reviewer_key) if reviewer_key else None
+    if reviewer_key and not reviewer_minter:
+        return False
+    owner_only = False
     for svc, usr in identities:
-        if usr and usr in reviewer_users:
+        overlap = identity_overlap(
+            reviewer_key,
+            None if reviewer_key else auth.user.id,
+            reviewer_minter,
+            svc,
+            usr,
+            minters.get(svc) if svc else None,
+        )
+        if overlap == "self":
             return False
-        if svc:
-            if reviewer_key and svc == reviewer_key:
-                return False
-            minter = minters.get(svc)
-            if not minter:
-                return False
-            if minter & reviewer_users:
-                return False
-    return True
+        if overlap == "owner":
+            owner_only = True
+    if not owner_only:
+        return True
+    ctx = (await load_same_owner_contexts(db, [ticket], {ticket.id: identities})).get(ticket.id)
+    if ctx is None:
+        return False
+    ctx = replace(
+        ctx, reviewer_families={"this-round": model_family(reviewer_provider, reviewer_model)}
+    )
+    return ctx.refusal("this-round") is None
 
 
 async def _existing_round(
@@ -1509,7 +1528,10 @@ async def record_review_round(
                 and rs.last_verdict_is_strict_verified_clean
                 and not rs.open_findings
             )
-            if clean and await _reviewer_is_independent(db, ticket, auth):
+            if clean and await _reviewer_is_independent(
+                db, ticket, auth,
+                reviewer_provider=body.provider, reviewer_model=body.model,
+            ):
                 res = await db.execute(
                     update(WorkQueueItem)
                     .where(

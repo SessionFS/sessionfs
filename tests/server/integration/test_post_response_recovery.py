@@ -602,10 +602,18 @@ async def test_gitlab_mr_note_cut_off_before_recording_is_adopted(
 
     monkeypatch.setattr(engine_mod, "_session_factory", _factory(db_engine))
     now = datetime.now(timezone.utc)
+    from sessionfs.server.db.models import Project
+
+    db_session.add(Project(
+        id="proj_mr1", git_remote_normalized="a/b", name="ab",
+        owner_id=test_user.id, created_at=now,
+    ))
+    await db_session.flush()
     db_session.add(Session(
         id="ses_mr1", user_id=test_user.id, title="t", tags="[]", source_tool="claude-code",
         blob_key="k", blob_size_bytes=1, etag="e", git_remote_normalized="a/b",
         git_branch="x", created_at=now, updated_at=now, uploaded_at=now,
+        project_id="proj_mr1",
     ))
     db_session.add(GitLabSettings(
         user_id=test_user.id, instance_url="https://gitlab.com",
@@ -642,6 +650,105 @@ async def test_gitlab_mr_note_cut_off_before_recording_is_adopted(
         )
     ).scalars().all()
     assert row.comment_id == 777
+
+
+async def _mr_comment_sessions(
+    db_session: AsyncSession, db_engine, monkeypatch, auth_user_id
+) -> list[list[str]]:
+    """Run the MR handler and return the session ids each posted note listed."""
+    import sessionfs.server.db.engine as engine_mod
+    from sessionfs.server.routes import webhooks
+
+    monkeypatch.setattr(engine_mod, "_session_factory", _factory(db_engine))
+    posted: list[list[str]] = []
+
+    class FakeClient:
+        def __init__(self, base_url, token):
+            pass
+
+        async def find_mr_note_with_marker(self, project_id, mr_iid, marker):
+            return None
+
+        async def update_mr_comment(self, project_id, mr_iid, note_id, body):
+            return {"id": note_id}
+
+        async def post_mr_comment(self, project_id, mr_iid, body):
+            posted.append([sid for sid in ("ses_l3a", "ses_l3b") if sid in body])
+            return {"id": 5}
+
+    monkeypatch.setattr("sessionfs.server.gitlab_client.GitLabClient", FakeClient)
+    await webhooks._handle_gitlab_mr(json.loads(_mr_body()), None, auth_user_id)
+    return posted
+
+
+async def _l3_fixture(db_session: AsyncSession, test_user, *, with_project: bool):
+    """Two sessions on the MR's remote + branch: ses_l3a by test_user (linked
+    to the repo's project when there is one), ses_l3b by a stranger who only
+    named the same remote (never linked)."""
+    from sessionfs.server.db.models import GitLabSettings, Project, Session, User
+    from sessionfs.server.llm_keys import encrypt_secret
+
+    now = datetime.now(timezone.utc)
+    stranger = User(
+        id=str(uuid.uuid4()), email="stranger@example.com", display_name="S",
+        tier="pro", created_at=now, email_verified=True,
+    )
+    db_session.add(stranger)
+    if with_project:
+        db_session.add(Project(
+            id="proj_l3", git_remote_normalized="a/b", name="ab",
+            owner_id=test_user.id, created_at=now,
+        ))
+    await db_session.flush()
+    for sid, uid, pid, age in (
+        ("ses_l3a", test_user.id, "proj_l3" if with_project else None, 2),
+        ("ses_l3b", stranger.id, None, 1),
+    ):
+        ts = now - timedelta(minutes=age)
+        db_session.add(Session(
+            id=sid, user_id=uid, title=f"title {sid}", tags="[]",
+            source_tool="claude-code", blob_key="k", blob_size_bytes=1, etag="e",
+            git_remote_normalized="a/b", git_branch="x", created_at=ts,
+            updated_at=ts, uploaded_at=ts, project_id=pid,
+        ))
+    for uid in (test_user.id, stranger.id):
+        db_session.add(GitLabSettings(
+            user_id=uid, instance_url="https://gitlab.com",
+            encrypted_access_token=encrypt_secret("glpat"),
+            webhook_secret=f"s-{uid}",
+        ))
+    await db_session.commit()
+    return stranger
+
+
+async def test_gitlab_global_secret_lists_only_sessions_linked_to_the_project(
+    db_session: AsyncSession, db_engine, test_user, monkeypatch
+) -> None:
+    """Shield-SR L3: in global-secret mode a stranger's session that merely
+    names the repo's remote is never listed on the MR."""
+    await _l3_fixture(db_session, test_user, with_project=True)
+    posted = await _mr_comment_sessions(db_session, db_engine, monkeypatch, None)
+    assert posted == [["ses_l3a"]]
+
+
+async def test_gitlab_global_secret_without_a_project_posts_nothing(
+    db_session: AsyncSession, db_engine, test_user, monkeypatch
+) -> None:
+    await _l3_fixture(db_session, test_user, with_project=False)
+    posted = await _mr_comment_sessions(db_session, db_engine, monkeypatch, None)
+    assert posted == []
+
+
+async def test_gitlab_per_user_secret_mode_unchanged(
+    db_session: AsyncSession, db_engine, test_user, monkeypatch
+) -> None:
+    """Per-user secret: still that user's sessions on the remote + branch,
+    linked or not (the per-user binding is the access check there)."""
+    stranger = await _l3_fixture(db_session, test_user, with_project=False)
+    posted = await _mr_comment_sessions(
+        db_session, db_engine, monkeypatch, stranger.id
+    )
+    assert posted == [["ses_l3b"]]
 
 
 # ── audit: large sessions run inside the request ──────────────────────

@@ -61,10 +61,23 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _check_run_summary(ready: bool, reasons: list[str]) -> str:
+SAME_OWNER_SUMMARY_NOTE = (
+    "Reviewed by another model run by the same owner, not an independent reviewer."
+)
+
+
+def _check_run_summary(
+    ready: bool, reasons: list[str], *, same_owner: bool = False
+) -> str:
     """The check-run/comment summary. Built only from fixed boilerplate and the
-    readiness reasons (never emails or dollar figures)."""
+    readiness reasons (never emails or dollar figures). ``same_owner`` says a
+    passing review was a same-owner one, so nobody mistakes it for independent."""
     if ready:
+        if same_owner:
+            return (
+                "Ready to merge. " + SAME_OWNER_SUMMARY_NOTE
+                + " A human must still approve the merge."
+            )
         return "Ready to merge. A human must still approve the merge."
     lines = ["Not ready to merge.", ""]
     lines.extend(f"- {reason}" for reason in reasons)
@@ -484,17 +497,20 @@ async def _refresh_for_target(
 
     all_ready = True
     any_verdict = False
+    any_same_owner = False
     reasons: list[str] = []
     for t in tickets:
         readiness = await _compute_readiness(db, t, head_sha)
         if readiness.get("verdict") is not None:
             any_verdict = True
+            if (readiness["verdict"] or {}).get("independence") == "same_owner":
+                any_same_owner = True
         if not readiness["ready"]:
             all_ready = False
             t_reasons = readiness["reasons"] or ["not ready"]
             reasons.extend(f"{t.id}: {r}" for r in t_reasons)
     ready = all_ready
-    summary = _check_run_summary(ready, reasons)
+    summary = _check_run_summary(ready, reasons, same_owner=any_same_owner)
     conclusion = _check_run_conclusion(ready, {"v": 1} if any_verdict else None)
 
     owner = (repo or "").partition("/")[0].lower()

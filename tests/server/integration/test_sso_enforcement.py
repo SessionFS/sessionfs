@@ -777,7 +777,7 @@ async def test_starter_tier_allowed(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "k8s:ns/sec/key",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
             },
         )
     assert resp.status_code == 200, f"Starter tier should be allowed. Got: {resp.text}"

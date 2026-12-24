@@ -17,6 +17,29 @@ import BaseLayout from '../layouts/BaseLayout.astro';
   <section class="relative py-16 sm:py-20 px-5">
     <div class="max-w-3xl mx-auto space-y-0">
 
+      <!-- v0.34.7 -->
+      <article class="fade-up pb-12 pt-10">
+        <div class="flex items-center gap-3 mb-4">
+          <span class="inline-flex items-center gap-1.5 bg-surface border border-brand/30 rounded-sm px-4 py-1.5 font-mono text-sm">
+            <span class="text-brand font-semibold">v0.34.7</span>
+          </span>
+          <span class="text-sm text-muted-dim font-mono">December 23, 2026</span>
+          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
+        </div>
+        <h2 class="text-xl font-semibold mb-4">Same-owner review and security follow-ups</h2>
+        <ul class="space-y-2 text-base text-muted">
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Added:</strong> <a href="/review-loop/#same-owner-review-another-model-reviews-your-work" class="text-brand hover:underline">same-owner review</a>. Work your agents did with one model can be passed by your own trusted reviewer key running a model from a different family (for example Claude work reviewed by GPT, Gemini or DeepSeek), so working alone no longer needs a second person&rsquo;s key. It counts only when the reviewer is a different key, every implementer on the ticket and the reviewer&rsquo;s round recorded their model, and the model families differ. A person reviewing their own key&rsquo;s work, the same key, the same family or an unrecorded model never counts.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Added:</strong> same-owner review is always allowed on personal projects. Organizations turn it on under Organization &rarr; Settings &rarr; Same-owner review (<span class="font-mono text-accent text-sm">same_owner_review</span> in the org settings API, on by default in the Community edition), and each change is written to the org audit log. Merge readiness marks these verdicts <span class="font-mono text-accent text-sm">"independence": "same_owner"</span>, the dashboard shows &ldquo;(same owner)&rdquo; next to the reviewer, and the GitHub merge check says the review was not independent. Approvals, evaluation graders and the work-queue reviewer close still need a different person.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> a ticket, knowledge entry or wiki page attached to a handoff is checked against the sender&rsquo;s source project only when the sender can read that project; otherwise it is refused like a reference to an unknown project.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> self-hosted GitLab with a shared webhook secret: merge request comments list only sessions linked to the repository&rsquo;s project.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> SSO client secret references accept only <span class="font-mono text-accent text-sm">env:</span>. <span class="font-mono text-accent text-sm">k8s:</span> and <span class="font-mono text-accent text-sm">projects/</span> references were never resolved for SSO and are now refused when saved and at sign-in.</span></li>
+          <li class="flex items-start gap-2"><span class="text-accent mt-0.5 shrink-0">&#10003;</span><span class="min-w-0 [overflow-wrap:anywhere]"><strong>Security:</strong> <span class="font-mono text-accent text-sm">SFS_OIDC_SECRET_ENV_ALLOWLIST</span> accepts <span class="font-mono text-accent text-sm">org_&lt;id&gt;:NAME</span> entries that let only that organization use <span class="font-mono text-accent text-sm">NAME</span>; plain entries still apply to every organization.</span></li>
+          <li class="flex items-start gap-2"><span class="text-muted-dim mt-0.5 shrink-0">&#9679;</span><span class="min-w-0 [overflow-wrap:anywhere]"><span class="text-muted-dim">No migrations. 13876 backend tests + 2593 dashboard UI tests passing. 149 MCP tools (unchanged).</span></span></li>
+        </ul>
+      </article>
+
+      <div class="divider"></div>
+
       <!-- v0.34.6 -->
       <article class="fade-up pb-12 pt-10">
         <div class="flex items-center gap-3 mb-4">
@@ -24,7 +47,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <span class="text-brand font-semibold">v0.34.6</span>
           </span>
           <span class="text-sm text-muted-dim font-mono">December 23, 2026</span>
-          <span class="ml-auto inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-sm bg-accent/10 text-accent uppercase tracking-wide">Latest</span>
         </div>
         <h2 class="text-xl font-semibold mb-4">Project access and SSO secret references</h2>
         <ul class="space-y-2 text-base text-muted">

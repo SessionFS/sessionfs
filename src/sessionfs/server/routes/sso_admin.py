@@ -6,8 +6,9 @@ reads. Owner-or-admin gated, cross-org isolation returns 404.
 
 SSO-P4 (tk_5812fd9209154977): tier gate + enforcement toggle + break-glass.
 
-Secret handling: client_secret_ref is a reference (GCP Secret Manager /
-K8s secret / env var), NEVER the plaintext secret. The server never
+Secret handling: client_secret_ref is a reference to an environment
+variable (``env:``; ``k8s:`` and ``projects/`` refs are refused, they were
+never resolved), NEVER the plaintext secret. The server never
 accepts, stores, or returns a plaintext client secret — only the ref.
 """
 
@@ -40,8 +41,10 @@ from sessionfs.server.services import domain_verification
 from sessionfs.server.services.oidc_fetch import SsrfError, oidc_fetch_json
 from sessionfs.server.services.oidc_secret_ref import (
     ENV_REF_RULE,
+    SECRET_REF_SCHEME_RULE,
     env_ref_allowed,
     org_env_ref_rule,
+    ref_scheme_supported,
 )
 from sessionfs.server.services.sso_domains import FREE_EMAIL_DENYLIST
 
@@ -53,9 +56,10 @@ router = APIRouter(prefix="/api/v1/orgs", tags=["sso-admin"])
 # Constants
 # ---------------------------------------------------------------------------
 
-# Allowed scheme prefixes for client_secret_ref.  Anything that doesn't
-# match one of these is rejected as plaintext-looking (§5.2 / §7 risk).
-_ALLOWED_SECRET_REF_PREFIXES: tuple[str, ...] = ("projects/", "k8s:", "env:")
+# client_secret_ref must be an env: reference.  Anything else is rejected:
+# a plaintext-looking value (§5.2 / §7 risk), and k8s: / projects/ refs,
+# which were once accepted but never resolved (the ref string itself was
+# sent to the IdP as the secret) — see services/oidc_secret_ref.py.
 
 # TXT record prefix for domain verification.
 _DOMAIN_VERIFICATION_PREFIX = "sessionfs-verification="
@@ -124,12 +128,8 @@ class CreateProviderRequest(BaseModel):
         v = v.strip()
         if not v or len(v) > 255:
             raise ValueError("client_secret_ref must be 1–255 characters")
-        if not any(v.startswith(p) for p in _ALLOWED_SECRET_REF_PREFIXES):
-            raise ValueError(
-                f"client_secret_ref must start with one of: "
-                f"{', '.join(_ALLOWED_SECRET_REF_PREFIXES)}. "
-                "Never send a plaintext secret."
-            )
+        if not ref_scheme_supported(v):
+            raise ValueError(SECRET_REF_SCHEME_RULE)
         if not env_ref_allowed(v):
             raise ValueError(ENV_REF_RULE)
         return v
@@ -185,12 +185,8 @@ class UpdateProviderRequest(BaseModel):
         v = v.strip()
         if not v or len(v) > 255:
             raise ValueError("client_secret_ref must be 1–255 characters")
-        if not any(v.startswith(p) for p in _ALLOWED_SECRET_REF_PREFIXES):
-            raise ValueError(
-                f"client_secret_ref must start with one of: "
-                f"{', '.join(_ALLOWED_SECRET_REF_PREFIXES)}. "
-                "Never send a plaintext secret."
-            )
+        if not ref_scheme_supported(v):
+            raise ValueError(SECRET_REF_SCHEME_RULE)
         if not env_ref_allowed(v):
             raise ValueError(ENV_REF_RULE)
         return v

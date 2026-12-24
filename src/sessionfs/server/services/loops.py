@@ -49,6 +49,7 @@ from sessionfs.server.services.review_state import (
     compute_merge_readiness,
     load_implementer_identities,
     load_key_minters,
+    load_same_owner_contexts,
     compute_review_state,
     finding_is_harmful,
 )
@@ -144,6 +145,7 @@ def _build_child(
     key_minters: dict[str, frozenset[str] | None],
     budget: dict,
     show_dollars: bool,
+    same_owner: Any = None,
     item_status: str | None = None,
     stopped_at: datetime | None = None,
     reviewer_persona: str | None = None,
@@ -184,6 +186,7 @@ def _build_child(
         sha=head_sha or "",
         implementer_identities=implementer_identities,
         key_minters=key_minters,
+        same_owner=same_owner,
     )
 
     # needs_human — budget/round caps (design §4). Cost cap is only evaluated
@@ -374,6 +377,7 @@ async def load_loops(
     comments_by_ticket: dict[str, list[dict]] = {}
     implementers_by_ticket: dict[str, list[tuple[str | None, str | None]]] = {}
     key_minters: dict[str, frozenset[str] | None] = {}
+    same_owner_by_ticket: dict[str, Any] = {}
     # The live work-queue cursor per child, keyed by (queue id, ticket id) so
     # a child adopted by another queue never leaks its item_status into the
     # wrong loop. Drives the ``stopped`` flag in the child shape (A1).
@@ -432,6 +436,7 @@ async def load_loops(
                 [i for ids in implementers_by_ticket.values() for i in ids],
             )
         )
+        same_owner_by_ticket.update(await load_same_owner_contexts(db, children, implementers_by_ticket))
 
         if queue_ids:
             item_rows = (
@@ -522,6 +527,7 @@ async def load_loops(
                 key_minters=key_minters,
                 budget=budget,
                 show_dollars=show_dollars,
+                same_owner=same_owner_by_ticket.get(c.id),
                 item_status=item.item_status if item is not None else None,
                 stopped_at=item.stopped_at if item is not None else None,
                 reviewer_persona=config.get(_REVIEWER_PERSONA),

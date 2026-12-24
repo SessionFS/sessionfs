@@ -21,6 +21,10 @@ export interface OrgGeneralSettings {
   /** GitHub #101 — restricted project visibility. Always a bool on read;
    *  omit it on a PUT to leave it unchanged. */
   restrict_project_visibility?: boolean;
+  /** Same-owner review: a trusted reviewer key on a different model family may
+   *  close the review of another of the owner's keys' work. Always a bool on
+   *  read; omit it on a PUT to leave it unchanged. */
+  same_owner_review?: boolean;
 }
 
 function useApiBase(): { base: string; headers: { Authorization: string } } {
@@ -65,6 +69,9 @@ export function useUpdateOrgSettings(orgId: string | undefined) {
     onSuccess: (_data, body) => {
       void queryClient.invalidateQueries({ queryKey: ['orgSettings', orgId] });
       // Restricting visibility changes which projects members can see and edit.
+      if (body.same_owner_review !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ['loops'] });
+      }
       if (body.restrict_project_visibility !== undefined) {
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
         void queryClient.invalidateQueries({ queryKey: ['project'] });

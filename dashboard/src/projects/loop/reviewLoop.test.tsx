@@ -254,6 +254,24 @@ describe('Mission Control', () => {
 describe('Trust seal', () => {
   const verdict = { reviewer: 'codex-reviewer', reviewed_commit: '3f9a2c1d44aa', at: '2026-10-29T10:00:00Z' };
 
+  it('marks a same-owner review and never calls it independent', async () => {
+    render(
+      <TrustSeal readiness={{ ready: true, reasons: [], verdict: { ...verdict, independence: 'same_owner' } }} />,
+    );
+    expect(screen.getByTestId('trust-seal-same-owner')).toHaveTextContent('(same owner)');
+    await userEvent.click(screen.getByRole('button', { name: /codex-reviewer/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Verdict' });
+    expect(within(dialog).getByText(/run by the same owner as the author/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/It is not an independent review/)).toBeInTheDocument();
+  });
+
+  it('shows no same-owner mark on an independent review', () => {
+    render(
+      <TrustSeal readiness={{ ready: true, reasons: [], verdict: { ...verdict, independence: 'independent' } }} />,
+    );
+    expect(screen.queryByTestId('trust-seal-same-owner')).not.toBeInTheDocument();
+  });
+
   it('shows reviewer, short commit and time, and opens the verdict', async () => {
     render(<TrustSeal readiness={{ ready: true, reasons: [], verdict }} />);
     const btn = screen.getByRole('button', { name: /codex-reviewer/ });

@@ -605,7 +605,8 @@ async def test_load_loops_has_no_per_child_n_plus_one(
     finally:
         event.remove(db_engine.sync_engine, "before_cursor_execute", _capture)
 
-    assert count_3 == count_6 == 8, captured
+    # 11 = 8 + the batched same-owner context (projects/orgs, agent runs, verdict-bound review runs).
+    assert count_3 == count_6 == 11, captured
 
 
 # ── trusted reviewer names ───────────────────────────────────────

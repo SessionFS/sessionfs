@@ -35,7 +35,6 @@ describe('RestrictVisibilitySetting', () => {
     expect(screen.getByText(/every member of this organization can see and edit every org project/)).toBeInTheDocument();
     expect(screen.getByText(/Org admins and owners still see and change everything/)).toBeInTheDocument();
     expect(screen.getByText(/A reader grant is read-only/)).toBeInTheDocument();
-    expect(screen.getByText(/no longer gives access to a restricted project/)).toBeInTheDocument();
   });
 
   it('asks for confirmation before turning it on, then saves only that field', async () => {

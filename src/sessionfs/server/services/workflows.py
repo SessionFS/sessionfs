@@ -522,6 +522,7 @@ async def _batch_readiness(
         compute_merge_readiness,
         load_implementer_identities,
         load_key_minters,
+        load_same_owner_contexts,
     )
 
     todo = [(t, h) for t, h in pairs if (t.id, h) not in ctx.readiness]
@@ -583,6 +584,7 @@ async def _batch_readiness(
     all_comments = [c for bucket in comments.values() for c in bucket]
     all_identities = [i for tid in tickets for i in identities.get(tid, [])]
     minters = await load_key_minters(ctx.db, all_comments, all_identities)
+    same_owner = await load_same_owner_contexts(ctx.db, list(tickets.values()), identities)
     for ticket, head in todo:
         if ticket.id in overflow:
             ctx.readiness[(ticket.id, head)] = (
@@ -596,6 +598,7 @@ async def _batch_readiness(
             sha=head,
             implementer_identities=identities.get(ticket.id, []),
             key_minters=minters,
+            same_owner=same_owner.get(ticket.id),
         )
         if readiness.get("ready"):
             ctx.readiness[(ticket.id, head)] = (True, None)
@@ -788,11 +791,14 @@ async def _load_independence(
     minted or rotated it along its chain; two identities are the same when
     their user sets intersect; an empty implementer set, a reviewer key or
     implementer key whose minters can't be resolved, or a round with no
-    recorded actor all fail closed (not independent).
+    recorded actor all fail closed (not independent). A same-owner round
+    (another of the owner's keys on a different model family, where the
+    project allows it — ``review_state.SameOwnerContext``) counts too.
     """
     from sessionfs.server.services.review_state import (
         load_implementer_identities,
         load_key_minters,
+        load_same_owner_contexts,
     )
 
     out: dict[str, bool] = {}
@@ -806,9 +812,12 @@ async def _load_independence(
     ]
     all_ids = [i for tid in identities for i in identities[tid] if i[0] or i[1]]
     minters = await load_key_minters(db, pseudo, all_ids)
+    same_owner = await load_same_owner_contexts(db, tickets, identities)
     for run in review_runs:
         impl = [(svc, usr) for svc, usr in identities.get(run.ticket_id or "", []) if svc or usr]
-        out[run.id] = _is_independent(run, impl, minters)
+        out[run.id] = _is_independent(
+            run, impl, minters, same_owner.get(run.ticket_id or "")
+        )
     return out
 
 
@@ -816,26 +825,31 @@ def _is_independent(
     run: _Run,
     implementers: list[tuple[str | None, str | None]],
     minters: dict[str, frozenset[str] | None],
+    same_owner: Any = None,
 ) -> bool:
+    from sessionfs.server.services.review_state import identity_overlap
+
     if not implementers or not (run.triggered_by_user_id or run.service_key_id):
         return False
-    reviewer_users: set[str] = set()
-    if run.triggered_by_user_id:
-        reviewer_users.add(run.triggered_by_user_id)
-    if run.service_key_id:
-        minter = minters.get(run.service_key_id)
-        if not minter:
-            return False
-        reviewer_users |= minter
+    reviewer_minter = minters.get(run.service_key_id) if run.service_key_id else None
+    if run.service_key_id and not reviewer_minter:
+        return False
+    owner_only = False
     for svc, usr in implementers:
-        if usr and usr in reviewer_users:
+        overlap = identity_overlap(
+            run.service_key_id,
+            None if run.service_key_id else run.triggered_by_user_id,
+            reviewer_minter,
+            svc,
+            usr,
+            minters.get(svc) if svc else None,
+        )
+        if overlap == "self":
             return False
-        if svc:
-            if run.service_key_id and svc == run.service_key_id:
-                return False
-            minter = minters.get(svc)
-            if not minter or minter & reviewer_users:
-                return False
+        if overlap == "owner":
+            owner_only = True
+    if owner_only:
+        return same_owner is not None and same_owner.refusal(f"r:{run.id}") is None
     return True
 
 

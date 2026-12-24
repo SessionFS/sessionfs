@@ -197,9 +197,15 @@ async def test_concurrent_readiness_reads_create_one_request(db_engine, db_sessi
     w = await make_world(db_session)
     await make_policy(db_session, w.org)
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    # The in-memory SQLite engine shares one connection, so truly concurrent
+    # sessions can trip "cannot commit transaction - SQL statements in
+    # progress" under load. Here the reads take turns (each in its own
+    # session) and must converge on one request; real concurrency is proven
+    # on PostgreSQL in test_approvals_pg.py.
+    turn = asyncio.Lock()
 
     async def read() -> str:
-        async with factory() as s:
+        async with turn, factory() as s:
             t = await s.get(Ticket, w.ticket.id)
             r = await raised_readiness(s, t, HEAD)
             await s.commit()

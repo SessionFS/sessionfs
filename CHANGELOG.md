@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.7] - 2026-12-23
+
+**Same-owner review and security follow-ups.** No migrations. 149 MCP tools (unchanged).
+
+### Added
+- Same-owner review: work your agents did with one model can be passed by your own trusted reviewer key running a model from a different family (for example Claude work reviewed by GPT, Gemini or DeepSeek), so working alone no longer needs a second person's key. It counts only when the reviewer is a different key, every implementer on the ticket recorded its model on a run, the reviewer's round recorded its model, and the model families differ. A person reviewing their own key's work, the same key, the same family or an unrecorded model never counts. It is always allowed on personal projects; organizations turn it on under Organization → Settings → Same-owner review (`same_owner_review` in the org settings API, on by default in the Community edition), and each change is written to the org audit log. Merge readiness marks these verdicts `"independence": "same_owner"`, the dashboard shows "(same owner)" next to the reviewer, and the GitHub merge check says the review was not independent. Approvals, evaluation graders and the work-queue reviewer close still need a different person.
+
+### Security
+- Handoffs: a ticket, knowledge entry or wiki page attached to a handoff is checked against the sender's source project only when the sender can read that project; otherwise it is refused like a reference to an unknown project.
+- Self-hosted GitLab with a shared webhook secret: merge request comments list only sessions linked to the repository's project.
+- SSO client secret references accept only `env:`. `k8s:` and `projects/` references were never resolved for SSO and are now refused when saved and at sign-in.
+- `SFS_OIDC_SECRET_ENV_ALLOWLIST` accepts `org_<id>:NAME` entries that let only that organization use `NAME`; plain entries still apply to every organization.
+
 ## [0.34.6] - 2026-12-23
 
 **Security patch: project access and SSO client secret references.** No migrations. 149 MCP tools (unchanged).
@@ -16,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The hosted dashboard's sign-in and sign-up forms no longer show a Server URL field; app.sessionfs.dev only connects to the hosted API.
 
-
+## [0.34.5] - 2026-12-21
 
 **Security patch: dashboard security headers and pinned build actions.** No migrations. 149 MCP tools (unchanged).
 

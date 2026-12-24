@@ -151,14 +151,14 @@ async def test_create_provider_persists_secret_ref_only(
                 "display_name": "Acme Okta",
                 "issuer": "https://acme.okta.com",
                 "client_id": "client-123",
-                "client_secret_ref": "projects/my-project/secrets/oidc-secret/versions/latest",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid", "email", "profile"],
             },
         )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["display_name"] == "Acme Okta"
-    assert body["client_secret_ref"] == "projects/my-project/secrets/oidc-secret/versions/latest"
+    assert body["client_secret_ref"] == "env:SFS_OIDC_CLIENT_SECRET_SECRET"
     # No plaintext secret field exists
     assert "client_secret" not in body
     assert body["enabled"] is False
@@ -267,7 +267,7 @@ async def test_get_provider_returns_config(
                 "display_name": "Acme Okta",
                 "issuer": "https://acme.okta.com",
                 "client_id": "client-123",
-                "client_secret_ref": "k8s:ns/secret/key",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid", "email"],
             },
         )
@@ -278,7 +278,7 @@ async def test_get_provider_returns_config(
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["client_secret_ref"] == "k8s:ns/secret/key"
+    assert body["client_secret_ref"] == "env:SFS_OIDC_CLIENT_SECRET_SECRET"
     assert "client_secret" not in body
 
 
@@ -687,7 +687,7 @@ async def test_admin_allowed(
                 "display_name": "Admin's IdP",
                 "issuer": "https://admin.example.com",
                 "client_id": "client-admin",
-                "client_secret_ref": "k8s:ns/sec/key",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
                 "allowed_scopes": ["openid"],
             },
         )
@@ -846,10 +846,19 @@ def test_resolve_refuses_a_stored_disallowed_env_ref(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_k8s_ref_allowed(
-    client: AsyncClient, db_session: AsyncSession
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "k8s:default/oidc-secret/client-secret",
+        "projects/my-project/secrets/oidc-secret/versions/latest",
+    ],
+)
+async def test_unresolved_ref_schemes_refused_on_save(
+    client: AsyncClient, db_session: AsyncSession, ref: str
 ) -> None:
-    """k8s: namespace/secret/key is a valid secret_ref scheme."""
+    """Shield-SR M3: k8s: and projects/ refs were never resolved (the ref
+    string itself went to the IdP as the secret), so create and PATCH both
+    refuse them with a clear env:-only message."""
     admin, admin_key = await _make_user(db_session, "admin")
     org = await _make_org(db_session, admin)
 
@@ -864,11 +873,53 @@ async def test_k8s_ref_allowed(
                 "display_name": "Test",
                 "issuer": "https://test.example.com",
                 "client_id": "c1",
-                "client_secret_ref": "k8s:default/oidc-secret/client-secret",
+                "client_secret_ref": ref,
                 "allowed_scopes": ["openid"],
             },
         )
-    assert resp.status_code == 200, resp.text
+        assert resp.status_code == 422, resp.text
+        assert "Only env: references are supported" in resp.text
+
+        ok = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider",
+            headers=_hdrs(admin_key),
+            json={
+                "display_name": "Test",
+                "issuer": "https://test.example.com",
+                "client_id": "c1",
+                "client_secret_ref": "env:SFS_OIDC_CLIENT_SECRET_SECRET",
+                "allowed_scopes": ["openid"],
+            },
+        )
+        assert ok.status_code == 200, ok.text
+        patched = await client.patch(
+            f"/api/v1/orgs/{org.id}/sso/provider",
+            headers=_hdrs(admin_key),
+            json={"client_secret_ref": ref},
+        )
+    assert patched.status_code == 422, patched.text
+    assert "Only env: references are supported" in patched.text
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "k8s:default/oidc-secret/client-secret",
+        "projects/my-project/secrets/oidc-secret/versions/latest",
+    ],
+)
+def test_resolve_refuses_a_stored_unresolved_ref_scheme(ref: str) -> None:
+    """A k8s: / projects/ ref stored before 0.34.7 is refused at login with
+    a 500 that never echoes the ref, instead of being sent to the IdP."""
+    from fastapi import HTTPException
+
+    from sessionfs.server.routes.auth_sso import _resolve_client_secret
+
+    with pytest.raises(HTTPException) as exc:
+        _resolve_client_secret(ref, "org_aaaa")
+    assert exc.value.status_code == 500
+    assert ref not in str(exc.value.detail)
+    assert "oidc-secret" not in str(exc.value.detail)
 
 
 # ---------------------------------------------------------------------------
@@ -993,3 +1044,79 @@ def test_resolve_binds_env_ref_to_the_provider_org(monkeypatch: pytest.MonkeyPat
     # A prefix of another org's token is not that org's token.
     with pytest.raises(HTTPException):
         _resolve_client_secret("env:SFS_OIDC_CLIENT_SECRET_ORG_AAAA", "org_aaa")
+
+
+# ---------------------------------------------------------------------------
+# Shield-SR N1: org-scoped SFS_OIDC_SECRET_ENV_ALLOWLIST entries
+# ---------------------------------------------------------------------------
+
+
+def test_org_scoped_allowlist_entry_only_for_that_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sessionfs.server.services.oidc_secret_ref import env_ref_name_allowed
+
+    monkeypatch.setenv(
+        "SFS_OIDC_SECRET_ENV_ALLOWLIST",
+        "org_aaaa:OKTA_A_SECRET, SHARED_SECRET, :EMPTY_ORG, org_bbbb:",
+    )
+    # Scoped: only org_aaaa may name it.
+    assert env_ref_name_allowed("OKTA_A_SECRET", "org_aaaa") is True
+    assert env_ref_name_allowed("OKTA_A_SECRET", "org_bbbb") is False
+    # Plain entries stay install-wide.
+    assert env_ref_name_allowed("SHARED_SECRET", "org_aaaa") is True
+    assert env_ref_name_allowed("SHARED_SECRET", "org_bbbb") is True
+    # A scoped entry is never also an install-wide name, and malformed
+    # scoped entries grant nothing.
+    assert env_ref_name_allowed("org_aaaa:OKTA_A_SECRET", "org_bbbb") is False
+    assert env_ref_name_allowed("EMPTY_ORG", "org_bbbb") is False
+    assert env_ref_name_allowed("org_bbbb", "org_bbbb") is False
+
+
+def test_resolve_honours_org_scoped_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    from sessionfs.server.routes.auth_sso import _resolve_client_secret
+
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", "org_aaaa:OKTA_A_SECRET")
+    monkeypatch.setenv("OKTA_A_SECRET", "a-secret")
+    assert _resolve_client_secret("env:OKTA_A_SECRET", "org_aaaa") == "a-secret"
+    with pytest.raises(HTTPException) as exc:
+        _resolve_client_secret("env:OKTA_A_SECRET", "org_bbbb")
+    assert "OKTA_A_SECRET" not in str(exc.value.detail)
+    assert "a-secret" not in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_org_scoped_allowlist_on_save(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving a provider: the scoped name is accepted for its own org and
+    refused for another org."""
+    admin, admin_key = await _make_user(db_session, "admin")
+    org = await _make_org(db_session, admin)
+    other_admin, other_key = await _make_user(db_session, "admin-other")
+    other = await _make_org(db_session, other_admin)
+    monkeypatch.setenv("SFS_OIDC_SECRET_ENV_ALLOWLIST", f"{org.id}:OKTA_SCOPED_SECRET")
+
+    def body() -> dict:
+        return {
+            "display_name": "Test",
+            "issuer": "https://test.example.com",
+            "client_id": "c1",
+            "client_secret_ref": "env:OKTA_SCOPED_SECRET",
+            "allowed_scopes": ["openid"],
+        }
+
+    with patch(
+        "sessionfs.server.routes.sso_admin.oidc_fetch_json",
+        new=AsyncMock(side_effect=_mock_oidc_fetch_json),
+    ):
+        refused = await client.post(
+            f"/api/v1/orgs/{other.id}/sso/provider", headers=_hdrs(other_key), json=body()
+        )
+        assert refused.status_code == 422, refused.text
+        ok = await client.post(
+            f"/api/v1/orgs/{org.id}/sso/provider", headers=_hdrs(admin_key), json=body()
+        )
+        assert ok.status_code == 200, ok.text

@@ -37,6 +37,7 @@ import { useDomains } from './useSso';
 import { Button, Input } from '../components/ui';
 import { errorMessage } from '../utils/errorMessage';
 import { useOrgDigestPrefs, useUpdateOrgDigestPrefs } from './useOrgDigestPrefs';
+import SameOwnerReviewSetting from './SameOwnerReviewSetting';
 import RestrictVisibilitySetting from './groups/RestrictVisibilitySetting';
 import { Term } from '../help/Term';
 
@@ -282,6 +283,12 @@ export default function OrgSettingsTab({ orgId, canEdit, tier }: OrgSettingsTabP
       restricted={!!data?.restrict_project_visibility}
       canEdit={canEdit}
       tier={tier}
+    />
+
+    <SameOwnerReviewSetting
+      orgId={orgId}
+      enabled={!!data?.same_owner_review}
+      canEdit={canEdit}
     />
 
     <section aria-labelledby="org-notifications-heading" className="mt-8">

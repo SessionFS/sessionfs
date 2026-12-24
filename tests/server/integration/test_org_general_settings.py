@@ -103,6 +103,12 @@ async def test_get_settings_returns_defaults_when_unset(
     assert "compile_model" not in body
 
 
+def _same_owner_default() -> bool:
+    from sessionfs.server.services.review_state import org_same_owner_review
+
+    return org_same_owner_review({})
+
+
 @pytest.mark.asyncio
 async def test_admin_can_update_all_fields(
     client: AsyncClient, db_session: AsyncSession
@@ -130,6 +136,8 @@ async def test_admin_can_update_all_fields(
         "contact_retention_days": None,
         # eval_output_retention_days (evaluations) reads back as None = platform default.
         "eval_output_retention_days": None,
+        # same_owner_review reads back as the edition default (on only in Community).
+        "same_owner_review": _same_owner_default(),
     }
     assert resp.json() == expected
 

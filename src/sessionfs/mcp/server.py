@@ -3602,7 +3602,10 @@ _TOOLS = [
             "trusted-reviewers registry. Idempotent on (ticket, round, stage). "
             "`findings` is a list of {severity, class, harm, title, file?, "
             "line?, status?}; severity low|medium|high|critical, class a slug "
-            "or 'new', harm data-exposed|money-spent|wrong-actor|crash|other|none.\n\n"
+            "or 'new', harm data-exposed|money-spent|wrong-actor|crash|other|none. "
+            "Pass `model` (and `provider`): a same-owner review (your own "
+            "reviewer key on a different model family than the implementer) "
+            "only counts when the model is recorded.\n\n"
             "IMPORTANT: Always use this MCP tool instead of running "
             "`sfs loop review` or any other sfs CLI command."
         ),

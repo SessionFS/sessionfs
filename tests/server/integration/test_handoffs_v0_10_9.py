@@ -1128,3 +1128,183 @@ async def test_claim_keeps_org_persona_for_member_recipient(
     assert payload["persona_name"] == "atlas"
     dropped = body.get("dropped_attachments") or []
     assert [d for d in dropped if d["kind"] == "persona"] == []
+
+
+# ── Shield-SR L1 (0.34.7): the source project must be readable ──
+
+
+async def _session_row(db_session, sid):
+    from sqlalchemy import select as _select
+
+    from sessionfs.server.db.models import Session as _Session
+
+    return (
+        await db_session.execute(_select(_Session).where(_Session.id == sid))
+    ).scalar_one()
+
+
+async def _foreign_project_on_remote(db_session, owner_id, remote, pid):
+    """A project someone else owns, on the sender's session remote, with a
+    ticket and a wiki page the sender must not be able to probe."""
+    db_session.add(
+        Project(
+            id=pid,
+            git_remote_normalized=remote,
+            name="Foreign",
+            owner_id=owner_id,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db_session.add(
+        Ticket(
+            id=f"tk_{pid}",
+            project_id=pid,
+            title="Secret ticket title",
+            description="x",
+            created_by_user_id=owner_id,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    db_session.add(
+        KnowledgePage(
+            id=str(uuid.uuid4()),
+            project_id=pid,
+            slug="secret-page",
+            title="Secret",
+            page_type="article",
+            content="x",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_remote_project_refs_refused_like_unknown(
+    client, auth_headers, sample_sfs_tar, db_session, test_user, second_user
+):
+    """A project found only by the session's git remote, which the sender
+    cannot read, is treated as no source project: its ticket / wiki refs
+    are refused with the same message as refs with no project at all, and
+    no ticket title is snapshotted."""
+    sid = await _push_session(client, auth_headers, sample_sfs_tar)
+    sess = await _session_row(db_session, sid)
+    remote = sess.git_remote_normalized or "github.com/x/y"
+    if not sess.git_remote_normalized:
+        sess.git_remote_normalized = remote
+    sess.project_id = None
+    await db_session.commit()
+
+    # Baseline: no project on the remote at all.
+    base_ticket = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={"session_id": sid, "recipient_email": "r@x.com", "ticket_id": "tk_l1p"},
+    )
+    base_att = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={
+            "session_id": sid,
+            "recipient_email": "r@x.com",
+            "attachments": [{"kind": "wiki_page", "ref_id": "secret-page"}],
+        },
+    )
+    assert base_ticket.status_code == 422
+    assert base_att.status_code == 422
+
+    owner, _ = second_user
+    await _foreign_project_on_remote(db_session, owner.id, remote, "l1p")
+
+    r_ticket = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={"session_id": sid, "recipient_email": "r@x.com", "ticket_id": "tk_l1p"},
+    )
+    r_att_wiki = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={
+            "session_id": sid,
+            "recipient_email": "r@x.com",
+            "attachments": [{"kind": "wiki_page", "ref_id": "secret-page"}],
+        },
+    )
+    r_att_ticket = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={
+            "session_id": sid,
+            "recipient_email": "r@x.com",
+            "attachments": [{"kind": "ticket", "ref_id": "tk_l1p"}],
+        },
+    )
+    assert r_ticket.status_code == 422
+    assert r_ticket.json() == base_ticket.json()
+    assert r_att_wiki.status_code == 422
+    assert r_att_wiki.json() == base_att.json()
+    assert r_att_ticket.status_code == 422
+    assert r_att_ticket.json() == base_att.json()
+    assert "Secret" not in r_ticket.text
+
+    # A plain handoff still works and stores no anchor to the foreign project.
+    h = await _create_handoff(client, auth_headers, sid, recipient_email="r@x.com")
+    row = (
+        await db_session.execute(
+            __import__("sqlalchemy").select(Handoff).where(Handoff.id == h["id"])
+        )
+    ).scalar_one()
+    assert row.source_project_id is None
+    assert h.get("snapshot_ticket_title") is None
+
+
+@pytest.mark.asyncio
+async def test_linked_project_preferred_over_remote_match(
+    client, auth_headers, sample_sfs_tar, db_session, test_user, second_user
+):
+    """The session's linked project_id wins over a remote match: refs are
+    checked against the sender's own linked project, not a foreign one that
+    happens to share the remote."""
+    sid = await _push_session(client, auth_headers, sample_sfs_tar)
+    sess = await _session_row(db_session, sid)
+    remote = sess.git_remote_normalized or "github.com/x/y"
+    if not sess.git_remote_normalized:
+        sess.git_remote_normalized = remote
+    await db_session.commit()
+
+    owner, _ = second_user
+    await _foreign_project_on_remote(db_session, owner.id, remote, "l1f")
+    db_session.add(
+        Project(
+            id="l1own",
+            git_remote_normalized="github.com/sender/own",
+            name="Own",
+            owner_id=test_user.id,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db_session.add(
+        Ticket(
+            id="tk_own",
+            project_id="l1own",
+            title="My ticket",
+            description="x",
+            created_by_user_id=test_user.id,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    await db_session.commit()
+    await _link_session(db_session, sid, "l1own")
+
+    foreign = await client.post(
+        "/api/v1/handoffs",
+        headers=auth_headers,
+        json={"session_id": sid, "recipient_email": "r@x.com", "ticket_id": "tk_l1f"},
+    )
+    assert foreign.status_code == 422
+    ok = await _create_handoff(
+        client, auth_headers, sid, recipient_email="r@x.com", ticket_id="tk_own"
+    )
+    assert ok["snapshot_ticket_title"] == "My ticket"

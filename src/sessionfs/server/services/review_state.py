@@ -593,6 +593,7 @@ def compute_merge_readiness(
     implementer_identities: Iterable[tuple[Optional[str], Optional[str]]],
     key_minters: Optional[Mapping[str, Optional[frozenset[str]]]] = None,
     history_truncated: bool = False,
+    same_owner: Optional["SameOwnerContext"] = None,
 ) -> dict:
     """Merge readiness over pre-fetched comments.
 
@@ -606,6 +607,7 @@ def compute_merge_readiness(
         sha=sha,
         implementer_identities=implementer_identities,
         key_minters=key_minters,
+        same_owner=same_owner,
     )
     if history_truncated:
         result["ready"] = False
@@ -619,6 +621,7 @@ def _compute_merge_readiness(
     sha: str,
     implementer_identities: Iterable[tuple[Optional[str], Optional[str]]],
     key_minters: Optional[Mapping[str, Optional[frozenset[str]]]] = None,
+    same_owner: Optional["SameOwnerContext"] = None,
 ) -> dict:
     """Derive the merge-readiness dict from pre-fetched comment rows.
 
@@ -676,43 +679,25 @@ def _compute_merge_readiness(
     closing_minter = (key_minters or {}).get(closing_svc) if closing_svc else None
     if not identities:
         reasons.append("implementer unknown")
+    independence = "independent"
     for impl_svc, impl_usr in identities:
-        if closing_svc and impl_svc:
-            if closing_svc == impl_svc:
-                self_close = True
-            else:
-                # Two different service keys: the same identity only when the
-                # same user minted both. Fail closed (self-review) when either
-                # key's minter can't be resolved.
-                impl_minter = (key_minters or {}).get(impl_svc)
-                self_close = (
-                    closing_minter is None
-                    or impl_minter is None
-                    or bool(closing_minter & impl_minter)
-                )
-        elif closing_svc:
-            # Service-key reviewer vs a user-only implementer record: the user
-            # may be the key's minter (the same identity). Fail closed when
-            # the minter can't be resolved.
-            self_close = closing_minter is None or bool(
-                impl_usr and impl_usr in closing_minter
-            )
-        elif impl_svc:
-            # Human reviewer vs service-key implementer. The key IS its
-            # minter, so a human reviewing work their own key did is
-            # self-review. Compare against the recorded backing user and the
-            # key's minter; fail closed when the minter can't be resolved.
-            impl_minter = (key_minters or {}).get(impl_svc)
-            self_close = (
-                impl_minter is None
-                or bool(closing_usr and closing_usr in impl_minter)
-                or bool(closing_usr and impl_usr and closing_usr == impl_usr)
-            )
-        else:
-            self_close = bool(closing_usr and closing_usr == impl_usr)
-        if self_close:
+        overlap = identity_overlap(
+            closing_svc, closing_usr, closing_minter,
+            impl_svc, impl_usr, (key_minters or {}).get(impl_svc) if impl_svc else None,
+        )
+        if overlap is None:
+            continue
+        if overlap == "owner" and same_owner is not None:
+            refusal = same_owner.refusal(f"c:{closing.get('id')}")
+            if refusal is None:
+                independence = "same_owner"
+                continue
             reasons.append("reviewer identity matches an implementer identity")
+            if refusal != SAME_OWNER_OFF_REASON:
+                reasons.append(refusal)
             break
+        reasons.append("reviewer identity matches an implementer identity")
+        break
 
     harmful = [f for f in state.open_findings if finding_is_harmful(f)]
     if harmful:
@@ -726,9 +711,316 @@ def _compute_merge_readiness(
             "reviewer": closing_svc or closing_usr or "",
             "reviewed_commit": reviewed_commit,
             "at": closing_at.isoformat() if closing_at is not None else None,
+            # "same_owner": a trusted reviewer key on another model family
+            # reviewed work by another key of the same owner (see
+            # SameOwnerContext). Never presented as independent.
+            "independence": independence,
         },
     }
 
+
+def identity_overlap(
+    reviewer_svc: Optional[str],
+    reviewer_usr: Optional[str],
+    reviewer_minter: Optional[frozenset[str]],
+    impl_svc: Optional[str],
+    impl_usr: Optional[str],
+    impl_minter: Optional[frozenset[str]],
+) -> Optional[str]:
+    """How a reviewer and one implementer identity overlap.
+
+    ``None``: provably different people. ``"owner"``: two different agents
+    (a reviewer service key and another key, or a person, that the same
+    human owns) — the only overlap same-owner review may accept.
+    ``"self"``: the same key, a human reviewer of work their own key or
+    hands did, or an identity that can't be resolved (fail closed).
+    """
+    if reviewer_svc and impl_svc:
+        if reviewer_svc == impl_svc:
+            return "self"
+        # Two different keys: the same owner when the same user minted both;
+        # an unresolvable minter fails closed.
+        if reviewer_minter is None or impl_minter is None:
+            return "self"
+        return "owner" if reviewer_minter & impl_minter else None
+    if reviewer_svc:
+        # Key reviewer vs a person: the person may be the key's minter.
+        if reviewer_minter is None:
+            return "self"
+        return "owner" if impl_usr and impl_usr in reviewer_minter else None
+    if impl_svc:
+        # A human reviewing work a key did: never same-owner (a person is
+        # not "another model"), and the key IS its minter.
+        if impl_minter is None:
+            return "self"
+        if reviewer_usr and (
+            reviewer_usr in impl_minter or (impl_usr and reviewer_usr == impl_usr)
+        ):
+            return "self"
+        return None
+    return "self" if reviewer_usr and reviewer_usr == impl_usr else None
+
+
+# Model families for same-owner review: a reviewer must not share a family
+# with any implementer, so a Claude model can't count as Claude's "second
+# opinion". Matched on the provider name first, then the model id prefix.
+_FAMILY_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("claude", "anthropic"),
+    ("anthropic", "anthropic"),
+    ("gpt", "openai"),
+    ("chatgpt", "openai"),
+    ("codex", "openai"),
+    ("o1", "openai"),
+    ("o3", "openai"),
+    ("o4", "openai"),
+    ("openai", "openai"),
+    ("gemini", "google"),
+    ("gemma", "google"),
+    ("google", "google"),
+    ("deepseek", "deepseek"),
+    ("kimi", "moonshot"),
+    ("moonshot", "moonshot"),
+    ("grok", "xai"),
+    ("xai", "xai"),
+    ("mistral", "mistral"),
+    ("codestral", "mistral"),
+    ("devstral", "mistral"),
+    ("magistral", "mistral"),
+    ("glm", "zai"),
+    ("zai", "zai"),
+    ("z-ai", "zai"),
+    ("qwen", "qwen"),
+    ("qwq", "qwen"),
+    ("minimax", "minimax"),
+    ("llama", "meta"),
+    ("meta", "meta"),
+)
+# Providers that host other vendors' models: the family comes from the model.
+_HOSTING_PROVIDERS = frozenset(
+    {"openrouter", "groq", "together", "fireworks", "bedrock", "vertex", "azure",
+     "ollama", "openai-compatible", "openai_compatible", "custom", "local", "generic"}
+)
+
+
+def _family_from_name(name: str) -> Optional[str]:
+    name = name.strip().lower()
+    for prefix, family in _FAMILY_PREFIXES:
+        if name == prefix or re.match(re.escape(prefix) + r"(?![a-z])", name):
+            return family
+    return None
+
+
+def model_family(provider: Optional[str], model: Optional[str]) -> Optional[str]:
+    """The model family a run reports, or ``None`` when it can't be told.
+
+    The family is the model's maker (anthropic, openai, google, ...). A
+    provider that hosts other makers' models (OpenRouter, Bedrock, a local
+    server) is ignored in favour of the model id, and an OpenRouter-style
+    ``vendor/model`` id uses the vendor. Self-reported by the worker: good
+    enough to keep an owner from counting a model as its own reviewer by
+    mistake, never proof of what ran.
+    """
+    m = (model or "").strip().lower()
+    p = (provider or "").strip().lower()
+    if "/" in m:
+        vendor, _, rest = m.partition("/")
+        fam = _family_from_name(vendor) or _family_from_name(rest.rsplit("/", 1)[-1])
+        if fam:
+            return fam
+        m = rest.rsplit("/", 1)[-1]
+    # Bedrock style ids ("anthropic.claude-...", "us.anthropic.claude-...").
+    for part in m.split("."):
+        fam = _family_from_name(part) if part else None
+        if fam:
+            return fam
+    if m:
+        fam = _family_from_name(m)
+        if fam:
+            return fam
+    if p and p not in _HOSTING_PROVIDERS:
+        return _family_from_name(p)
+    return None
+
+
+SAME_OWNER_OFF_REASON = "reviewer identity matches an implementer identity"
+SAME_OWNER_MODEL_UNKNOWN_REASON = (
+    "same-owner review needs the reviewer's and every implementer's model recorded"
+)
+SAME_OWNER_SAME_FAMILY_REASON = (
+    "same-owner review needs a reviewer from a different model family than the implementer"
+)
+
+
+@dataclass(frozen=True)
+class SameOwnerContext:
+    """What same-owner review needs to judge one ticket's verdicts.
+
+    ``allowed``: the project's setting (personal projects on; org projects
+    per org, default on only in the Community edition). ``implementer_families``:
+    the model family of every implementer run on the ticket; ``None`` when any
+    implementer identity has no run with a known model (fails closed).
+    ``reviewer_families``: ``"c:<verdict comment id>"`` or ``"r:<review run
+    id>"`` → the family that review run reported (see
+    ``load_same_owner_contexts``).
+    """
+
+    allowed: bool
+    implementer_families: Optional[frozenset[str]]
+    reviewer_families: Mapping[str, Optional[str]] = field(default_factory=dict)
+
+    def refusal(self, key: Optional[str]) -> Optional[str]:
+        """``None`` when a same-owner verdict ``key`` counts, else the reason."""
+        if not self.allowed:
+            return SAME_OWNER_OFF_REASON
+        reviewer = self.reviewer_families.get(key or "")
+        if not reviewer or not self.implementer_families:
+            return SAME_OWNER_MODEL_UNKNOWN_REASON
+        if reviewer in self.implementer_families:
+            return SAME_OWNER_SAME_FAMILY_REASON
+        return None
+
+
+def org_same_owner_review(settings: object) -> bool:
+    """An org's effective same-owner review setting (``general.same_owner_review``).
+
+    Unset means the edition default: on for Community (one person or a small
+    team running their own install), off for Enterprise orgs, where an admin
+    turns it on. Unreadable settings count as off (fail closed).
+    """
+    raw: object = settings
+    if isinstance(settings, str):
+        try:
+            raw = json.loads(settings) if settings else {}
+        except ValueError:
+            return False
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        return False
+    general = raw.get("general") or {}
+    if not isinstance(general, dict):
+        return False
+    value = general.get("same_owner_review")
+    if isinstance(value, bool):
+        return value
+    from sessionfs.server.tier_gate import get_edition
+
+    return get_edition() == "community"
+
+
+async def load_same_owner_contexts(
+    db: Any,
+    tickets: Iterable[Any],
+    identities: Mapping[str, Iterable[tuple[Optional[str], Optional[str]]]],
+) -> dict[str, SameOwnerContext]:
+    """``SameOwnerContext`` per ticket, batched (three queries in all).
+
+    ``identities`` are the tickets' implementer identities
+    (``load_implementer_identities``). EVERY one must have an implementer run
+    of its own with a known model family (a service key: a run by that key; a
+    person: a run they triggered without a key), or the ticket's families are
+    unknown and same-owner review fails closed — an identity that recorded no
+    run could have used any model.
+
+    Reviewer families are keyed ``"c:<comment id>"`` (only from runs whose
+    ``trigger_ref`` is that verdict comment AND whose service key is the
+    comment's own key, so nobody else's run can speak for the reviewer) and
+    ``"r:<run id>"`` (the run itself). Conflicting rows for one key count as
+    unknown.
+    """
+    from sqlalchemy import and_, select
+
+    from sessionfs.server.db.models import AgentRun, Organization, Project, TicketComment
+
+    by_id = {t.id: t for t in tickets}
+    if not by_id:
+        return {}
+    ids = list(by_id)
+    project_ids = {t.project_id for t in by_id.values() if t.project_id}
+    allowed_by_project: dict[str, bool] = {}
+    if project_ids:
+        rows = (
+            await db.execute(
+                select(Project.id, Project.org_id, Organization.settings)
+                .outerjoin(Organization, Organization.id == Project.org_id)
+                .where(Project.id.in_(project_ids))
+            )
+        ).all()
+        for pid, org_id, settings in rows:
+            # A personal project's owner is the only person whose agents
+            # could be "the same owner": always allowed.
+            allowed_by_project[pid] = True if org_id is None else org_same_owner_review(settings)
+
+    impl_fams: dict[str, set[str]] = {tid: set() for tid in ids}
+    impl_unknown: set[str] = set()
+    covered: dict[str, set[tuple[str, str]]] = {tid: set() for tid in ids}
+    reviewers: dict[str, dict[str, Optional[str]]] = {tid: {} for tid in ids}
+
+    def _put(tid: str, key: str, fam: Optional[str]) -> None:
+        bucket = reviewers[tid]
+        if key in bucket and bucket[key] != fam:
+            bucket[key] = None
+        else:
+            bucket[key] = fam
+
+    for tid, run_id, role, provider, model, svc, usr in (
+        await db.execute(
+            select(
+                AgentRun.ticket_id, AgentRun.id, AgentRun.role, AgentRun.provider,
+                AgentRun.model, AgentRun.service_key_id, AgentRun.triggered_by_user_id,
+            ).where(AgentRun.ticket_id.in_(ids))
+        )
+    ).all():
+        fam = model_family(provider, model)
+        if role in ("implementer", "ui-implementer"):
+            if fam:
+                impl_fams[tid].add(fam)
+                if svc:
+                    covered[tid].add(("k", svc))
+                elif usr:
+                    covered[tid].add(("u", usr))
+            else:
+                impl_unknown.add(tid)
+        else:
+            _put(tid, f"r:{run_id}", fam)
+    for tid, comment_id, provider, model in (
+        await db.execute(
+            select(
+                TicketComment.ticket_id, TicketComment.id, AgentRun.provider, AgentRun.model,
+            )
+            .join(
+                AgentRun,
+                and_(
+                    AgentRun.trigger_ref == TicketComment.id,
+                    AgentRun.ticket_id == TicketComment.ticket_id,
+                    AgentRun.service_key_id == TicketComment.service_key_id,
+                ),
+            )
+            .where(
+                TicketComment.ticket_id.in_(ids),
+                TicketComment.verdict_trusted.is_(True),
+                TicketComment.service_key_id.is_not(None),
+                AgentRun.role.not_in(("implementer", "ui-implementer")),
+            )
+        )
+    ).all():
+        _put(tid, f"c:{comment_id}", model_family(provider, model))
+
+    out: dict[str, SameOwnerContext] = {}
+    for tid, ticket in by_id.items():
+        fams = impl_fams[tid]
+        every_identity_ran = all(
+            (("k", svc) in covered[tid]) if svc else (("u", usr) in covered[tid])
+            for svc, usr in identities.get(tid, [])
+            if svc or usr
+        )
+        known = bool(fams) and tid not in impl_unknown and every_identity_ran
+        out[tid] = SameOwnerContext(
+            allowed=allowed_by_project.get(ticket.project_id, False),
+            implementer_families=frozenset(fams) if known else None,
+            reviewer_families=reviewers[tid],
+        )
+    return out
 
 async def load_trusted_review_comments_by_ticket(
     db: Any, ticket_ids: Iterable[str], *, cap: Optional[int] = None
