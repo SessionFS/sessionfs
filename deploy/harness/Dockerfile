@@ -24,7 +24,7 @@
 #   root-owned so the tool user cannot self-update it.
 
 # ---- tool CLI (npm ci from the pinned lockfile) ----
-FROM node:22.23.4-bookworm-slim@sha256:5991875dfb80938dd8a6ba3fe3e96fd04929e70792762b3319d8caadbbe229bc AS tool
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS tool
 ARG TOOL
 ENV TOOL=${TOOL} \
     NPM_CONFIG_UPDATE_NOTIFIER=false
